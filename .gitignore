@@ -23,3 +23,15 @@ monitoring/charts/
 *~
 .DS_Store
 Thumbs.db
+
+# Terraform: commit provider locks, keep state/plans and local inputs private.
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfvars.json
+*.backend.hcl
+terraform/bootstrap/backend.tf
+terraform/.cleanup-backups/
+crash.log

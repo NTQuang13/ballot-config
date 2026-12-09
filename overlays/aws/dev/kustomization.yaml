@@ -1,0 +1,27 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- ../../../base
+- namespace.yaml
+images:
+- name: ballot-vote
+  newName: 119331772217.dkr.ecr.ap-southeast-2.amazonaws.com/ballot-vote
+  newTag: sha-e0df52e72b50406fde59f0e26a2e1546a65723fa-48234017719-1
+- name: ballot-worker
+  newName: 119331772217.dkr.ecr.ap-southeast-2.amazonaws.com/ballot-worker
+  newTag: sha-e0df52e72b50406fde59f0e26a2e1546a65723fa-48234017719-1
+- name: ballot-result
+  newName: 119331772217.dkr.ecr.ap-southeast-2.amazonaws.com/ballot-result
+  newTag: sha-e0df52e72b50406fde59f0e26a2e1546a65723fa-48234017719-1
+patches:
+- target:
+    kind: PersistentVolumeClaim
+  patch: "- op: add\n  path: /spec/storageClassName\n  value: gp3\n"
+namespace: ballot-dev
+replicas:
+- name: vote
+  count: 1
+- name: worker
+  count: 1
+- name: result
+  count: 1

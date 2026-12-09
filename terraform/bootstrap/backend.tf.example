@@ -1,0 +1,10 @@
+# Copy to backend.tf AFTER the first local apply creates this bucket.
+terraform {
+  backend "s3" {
+    bucket       = "ballot-tfstate-123456789012-ap-southeast-2"
+    key          = "bootstrap/terraform.tfstate"
+    region       = "ap-southeast-2"
+    encrypt      = true
+    use_lockfile = true
+  }
+}

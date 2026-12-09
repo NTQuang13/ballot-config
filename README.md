@@ -1,4 +1,4 @@
-# Ballot config — Kustomize và Argo CD trên kind
+# Ballot config — GitOps trên kind và AWS EKS
 
 Thư mục này là gốc của **config repo** riêng. `ballot-app` giữ source code,
 Dockerfile và test; `ballot-config` giữ trạng thái Kubernetes mong muốn.
@@ -7,6 +7,7 @@ Application `monitoring` bổ sung Prometheus/Grafana ở bước 10.
 Các bước 3–6 dùng để học triển khai thủ công; bước 8 chuyển sang GitOps.
 Bước 9 mô tả CI với GHCR, promote staging và rollback image.
 Bước 10 thêm monitoring; bước 11 là kịch bản demo rollback có quan sát bằng Grafana.
+Bước 13 triển khai cùng ứng dụng lên EKS/ECR tại Sydney bằng Terraform.
 
 ## Mục lục
 
@@ -22,6 +23,7 @@ Bước 10 thêm monitoring; bước 11 là kịch bản demo rollback có quan 
 - [10. Monitoring với Prometheus và Grafana](#10-monitoring-với-prometheus-và-grafana)
 - [11. Demo rollback qua Git revert](#11-demo-rollback-qua-git-revert)
 - [12. Xóa môi trường và dọn cluster](#12-xóa-môi-trường-và-dọn-cluster)
+- [13. AWS: Terraform, EKS và ECR](#13-aws-terraform-eks-và-ecr)
 
 ## 1. Hiểu cấu trúc trước khi deploy
 
@@ -55,6 +57,9 @@ ballot-config/
 │   └── tests/
 ├── docs/
 │   └── rollback-demo.md
+├── terraform/               # Toàn bộ mã tạo hạ tầng AWS (bước 13)
+│   ├── bootstrap/           # S3 backend và tests
+│   └── eks/                 # VPC, EKS, ECR, IAM, add-ons và tests
 └── README.md
 ```
 
@@ -799,6 +804,444 @@ Muốn học lại từ đầu, tạo cluster và chuẩn bị image local/GHCR 
 bước 5/6. Với GitOps, cài lại Argo CD, kết nối lại repo và apply Application theo
 bước 8; cluster cũ chứa cả cấu hình Argo CD và credentials kết nối repo.
 
+## 13. AWS: Terraform, EKS và ECR
+
+Chạy các lệnh từ gốc **ballot-config**. Các phần 3–12 vẫn dành cho kind;
+AWS dùng context **ballot-eks**, overlay **overlays/aws/** và Application
+**argocd/aws/**. Hai cluster không chia sẻ database, Redis hoặc lịch sử monitoring.
+Dữ liệu đã có trong kind không được tự chuyển sang AWS.
+
+**Toàn bộ mã Terraform tạo tài nguyên AWS nằm trong `terraform/`.** Overlay,
+Application Argo CD và Helm values vẫn ở các thư mục Kubernetes bên dưới để Argo CD
+theo dõi Git. EC2, security group và Auto Scaling Group của managed node group do
+EKS tạo; EBS cho PVC do CSI tạo theo StorageClass. Các tài nguyên con này không
+có từng khai báo `aws_*` riêng trong Terraform state. Vì vậy cần dọn PVC trước khi
+destroy hạ tầng như phần 13.8. Argo CD và workload được triển khai ở các bước sau
+khi Terraform đã tạo xong cluster.
+
+### 13.1. Kiến trúc và chi phí
+
+```text
+GitHub Actions -- OIDC --> IAM role -- push --> ECR (vote / worker / result)
+       | cập nhật overlays/aws/dev
+       v
+ballot-config/main <-- Argo CD trên EKS --> dev / staging / monitoring
+                                             |
+                              private EC2 nodes + EBS gp3
+Terraform --> S3 state + VPC + EKS + IAM + ECR + add-ons
+```
+
+| Đường dẫn | Trách nhiệm |
+| --- | --- |
+| `terraform/bootstrap/` | S3 backend: versioning, AES256, chặn public, bắt buộc TLS |
+| `terraform/eks/` | VPC hai AZ, EKS 1.37, hai node `m7i-flex.large`, ECR, IAM/OIDC, add-ons |
+| `bootstrap/aws/argocd-values.yaml` | Cấu hình cài Argo CD lần đầu bằng Helm |
+| `platform/aws/` | StorageClass `gp3`, mã hóa, `WaitForFirstConsumer` |
+| `overlays/aws/dev/`, `overlays/aws/staging/` | Image ECR, namespace/replicas riêng, PVC dùng `gp3` |
+| `argocd/aws/` | Bốn Application: platform, dev, staging, monitoring |
+| `monitoring/values-aws.yaml` | Ghi đè PVC Prometheus/Alertmanager sang `gp3` |
+
+Node nằm trong private subnet, không có public IP/SSH. Một NAT Gateway cung cấp
+outbound cho việc tải image; S3 gateway endpoint giảm NAT traffic cho ECR layers.
+EKS API bật private endpoint, public endpoint chỉ nhận các IP trong `admin_cidrs`.
+Node mặc định dùng `m7i-flex.large`. Kiểm tra loại instance được phép dùng, quota
+và giá ở tài khoản/Region của bạn trước khi apply; không mặc định lab được miễn phí.
+IAM access entry cấp quyền Kubernetes cho `admin_principal_arn`; CI chỉ có quyền
+push ba ECR repository, không có quyền truy cập cluster.
+EBS CSI dùng EKS Pod Identity. VPC CNI dùng policy trên node role; IMDSv2 bắt buộc,
+hop limit 1 để Pod thường không lấy được credentials của node.
+
+Đây là lab: một NAT là điểm gián đoạn nếu AZ chứa nó lỗi; PostgreSQL/Redis mỗi
+môi trường vẫn chỉ có một replica và volume EBS theo AZ. Hai node không biến
+các database này thành HA. UI/app dùng port-forward, chưa mở endpoint public.
+
+**Có phí ngay khi tạo tài nguyên.** EKS standard support hiện là $0.10/giờ chỉ
+cho control plane; cộng EC2, NAT Gateway/IPv4, EBS, logs, ECR/S3 và data transfer.
+Giữ cluster chạy liên tục không phải lab miễn phí. Xem
+[EKS pricing](https://aws.amazon.com/eks/pricing/) và
+[AWS Calculator](https://calculator.aws/) với Region Sydney.
+
+### 13.2. Khởi tạo S3 state
+
+Cần AWS CLI đã đăng nhập, Terraform >= 1.10, Docker, Helm và kubectl.
+Không đưa access key, `.tfstate`, plan hoặc mật khẩu vào Git.
+Hai file `.terraform.lock.hcl` phải commit để cố định AWS provider.
+
+Có thể kiểm tra trước bằng AWS mock; các test chỉ lập plan giả lập, không cần
+AWS credentials và không tạo tài nguyên. `init -backend=false` tải provider nhưng
+không kết nối S3 backend. Tests kiểm tra bảo vệ state, private subnet, quyền CI,
+Pod Identity và từ chối các đầu vào IAM/CIDR không phù hợp:
+
+```bash
+terraform fmt -check -recursive terraform
+terraform -chdir=terraform/bootstrap init -backend=false
+terraform -chdir=terraform/bootstrap validate
+terraform -chdir=terraform/bootstrap test
+terraform -chdir=terraform/eks init -backend=false
+terraform -chdir=terraform/eks validate
+terraform -chdir=terraform/eks test
+```
+
+Sau đó đăng nhập AWS bằng profile/SSO của bạn và kiểm tra đúng tài khoản trước
+khi tạo S3. Các lệnh `plan`/`apply` dưới đây dùng AWS thật:
+
+```bash
+aws sts get-caller-identity
+terraform -chdir=terraform/bootstrap init
+terraform -chdir=terraform/bootstrap plan -out=bootstrap.tfplan
+terraform -chdir=terraform/bootstrap apply bootstrap.tfplan
+```
+
+Lần đầu bootstrap dùng local state vì bucket chưa tồn tại. Sau khi apply, sao
+chép `terraform/bootstrap/backend.tf.example` thành `backend.tf`, đổi bucket
+thành output `state_bucket`, rồi chuyển **state của chính bootstrap** lên S3:
+
+```bash
+cp terraform/bootstrap/backend.tf.example terraform/bootstrap/backend.tf
+# Sửa bucket trong backend.tf theo output state_bucket.
+terraform -chdir=terraform/bootstrap init -migrate-state
+```
+
+`backend.tf` được ignore. Khi clone repo trên máy mới và bucket đã tồn tại,
+tạo lại `backend.tf` trước lần `init` đầu để đọc đúng remote state;
+không chạy bootstrap mới bằng local state vào bucket đã được quản lý.
+S3 dùng `use_lockfile = true`, không cần DynamoDB. Bucket được bảo vệ bằng
+`prevent_destroy`, nằm ngoài stack EKS để không mất state khi dọn cluster.
+
+### 13.3. Tạo EKS/ECR
+
+```bash
+cp terraform/eks/terraform.tfvars.example terraform/eks/terraform.tfvars
+cp terraform/eks/backend.hcl.example terraform/eks/sydney.backend.hcl
+# Sửa admin_principal_arn, admin_cidrs (IP hiện tại/32) và tên bucket.
+terraform -chdir=terraform/eks init -backend-config=sydney.backend.hcl
+terraform -chdir=terraform/eks fmt -check
+terraform -chdir=terraform/eks validate
+terraform -chdir=terraform/eks plan -out=sydney.tfplan
+terraform -chdir=terraform/eks apply sydney.tfplan
+terraform -chdir=terraform/eks output
+aws eks update-kubeconfig --region ap-southeast-2 --name ballot-eks --alias ballot-eks
+kubectl --context=ballot-eks get nodes
+kubectl --context=ballot-eks -n kube-system get pods
+```
+
+Nếu chuyển mạng/VPN khiến API timeout, cập nhật `admin_cidrs` và chạy plan/apply
+lại; không cần mở API ra `0.0.0.0/0`. `admin_principal_arn` nhận IAM user/role,
+không dùng STS assumed-role session ARN. Nếu tài khoản đã có GitHub OIDC provider,
+đặt `existing_github_oidc_provider_arn` thay vì tạo trùng.
+
+Add-on gồm VPC CNI, kube-proxy, CoreDNS, Pod Identity Agent, EBS CSI và metrics-server.
+Terraform chọn bản mới nhất tương thích 1.37 khi plan; xem thay đổi version trong
+plan trước mỗi apply. GitHub OIDC `sub` phải khớp chính xác app repo/main.
+Repo này tạo sau 15/07/2026 nên dùng immutable subject chứa ID owner/repo;
+repo cũ hoặc repo tùy chỉnh claim có thể dùng subject khác.
+Nếu dùng fork, sửa `github_oidc_subject` theo claim của repo đó, không dùng wildcard.
+Xem [GitHub OIDC reference](https://docs.github.com/en/actions/reference/security/oidc).
+
+### 13.4. Chuẩn bị image và Secret
+
+Node role pull ECR trực tiếp, không cần `imagePullSecrets` hoặc token ECR ghi
+trong manifest. Trước lần sync đầu phải có đủ ba image/tag. Có thể chạy CI ECR
+ở phần 13.6; khi bootstrap, script dưới sao chép đúng bộ image GHCR đã test sang
+ECR, giữ nguyên tag mà hai overlay AWS đang dùng:
+
+```bash
+registry=$(terraform -chdir=terraform/eks output -raw ecr_registry)
+image_tag=sha-e0df52e72b50406fde59f0e26a2e1546a65723fa-48234017719-1
+# Dùng registry của chính tài khoản bạn; không giữ account ID của tác giả nếu fork.
+for environment in dev staging; do
+  (
+    cd "overlays/aws/$environment"
+    for service in vote worker result; do
+      kustomize edit set image "ballot-$service=$registry/ballot-$service:$image_tag"
+    done
+  )
+done
+kubectl kustomize overlays/aws/dev > /dev/null
+kubectl kustomize overlays/aws/staging > /dev/null
+bash scripts/seed-ecr.sh "$image_tag"
+kubectl --context=ballot-eks apply -k platform/aws
+kubectl --context=ballot-eks create namespace monitoring --dry-run=client -o yaml | \
+  kubectl --context=ballot-eks apply -f -
+for environment in dev staging; do
+  kubectl --context=ballot-eks apply -f "overlays/aws/$environment/namespace.yaml"
+done
+```
+
+Tạo mật khẩu riêng cho AWS, không sao chép Secret kind hoặc đưa password vào
+Terraform state. Lệnh dưới chỉ tạo Secret còn thiếu, không in mật khẩu và
+không xoay mật khẩu database đã có volume:
+
+```bash
+python3 - <<'PYSECRETS'
+import json
+import secrets
+import subprocess
+
+for namespace, name, keys in [
+    ("ballot-dev", "ballot-db", {"password": None}),
+    ("ballot-staging", "ballot-db", {"password": None}),
+    ("monitoring", "grafana-admin", {"admin-user": "admin", "admin-password": None}),
+]:
+    command = ["kubectl", "--context=ballot-eks", "-n", namespace]
+    existing = subprocess.run(command + ["get", "secret", name, "--ignore-not-found", "-o", "name"],
+                              check=True, capture_output=True, text=True)
+    if existing.stdout.strip():
+        continue
+    manifest = {"apiVersion": "v1", "kind": "Secret",
+                "metadata": {"name": name, "namespace": namespace},
+                "type": "Opaque",
+                "stringData": {key: value if value is not None else secrets.token_urlsafe(32)
+                               for key, value in keys.items()}}
+    subprocess.run(command + ["create", "-f", "-"], input=json.dumps(manifest),
+                   text=True, check=True)
+PYSECRETS
+```
+
+Script `seed-ecr.sh` lấy registry từ Terraform output, chỉ push ba repository
+Ballot, dùng Docker credentials trong thư mục tạm và dọn sau khi chạy.
+Sau bootstrap dùng CI build từ source thay cho sao chép GHCR.
+
+### 13.5. Cài Argo CD, kết nối Git
+
+**Commit/push config AWS lên main trước khi tạo Application.** Argo CD đọc GitHub,
+không đọc working tree local. Config repo hiện public nên không cần repo token.
+Với repo private, thêm credentials qua Argo CD như bước 8, không commit token.
+
+```bash
+helm repo add argo https://argoproj.github.io/argo-helm
+helm repo update argo
+helm upgrade --install argocd argo/argo-cd --version 10.20.6 \
+  --kube-context ballot-eks --namespace argocd --create-namespace \
+  -f bootstrap/aws/argocd-values.yaml --wait --timeout 10m
+kubectl --context=ballot-eks apply -f argocd/aws/platform.yaml
+kubectl --context=ballot-eks apply -f argocd/aws/ballot-dev.yaml
+kubectl --context=ballot-eks apply -f argocd/aws/ballot-staging.yaml
+kubectl --context=ballot-eks apply -f argocd/aws/monitoring.yaml
+kubectl --context=ballot-eks -n argocd get applications
+```
+
+StorageClass đã bootstrap ở 13.4 nên không phụ thuộc thứ tự reconcile giữa các
+Application. Platform không bật auto-prune để tránh xóa nhầm StorageClass.
+Application monitoring dùng chart chung nhưng nạp thêm `values-aws.yaml`.
+
+```bash
+kubectl --context=ballot-eks -n argocd port-forward service/argocd-server 8443:443
+```
+
+Mở `https://localhost:8443`, chấp nhận certificate self-signed của lab, user
+`admin`. Lấy mật khẩu khởi tạo trong terminal riêng:
+
+```bash
+kubectl --context=ballot-eks -n argocd get secret argocd-initial-admin-secret \
+  -o jsonpath='{.data.password}' | base64 --decode
+```
+
+### 13.6. CI ECR và promote staging
+
+App workflow hỗ trợ GHCR cho kind và ECR cho AWS. Trong **ballot-app → Settings
+→ Secrets and variables → Actions → Variables**, đặt:
+
+| Variable | Giá trị |
+| --- | --- |
+| `REGISTRY_PROVIDER` | `ecr` |
+| `AWS_REGION` | `ap-southeast-2` |
+| `ECR_REGISTRY` | output `ecr_registry` |
+| `AWS_ROLE_ARN` | output `github_actions_role_arn` |
+
+Giữ secret `CONFIG_REPO_TOKEN` với Contents write cho config repo. Không tạo
+`AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` trong GitHub. Publish job nhận OIDC token,
+assume role giới hạn app/main, push ECR; chỉ khi cả ba image thành công mới cập
+nhật **overlays/aws/dev**. Kind `overlays/dev` không đổi. Commit app workflow rồi
+push main hoặc chạy workflow_dispatch để kiểm tra toàn bộ đường CI → Git → Argo CD.
+Nếu không đặt `REGISTRY_PROVIDER`, workflow vẫn dùng GHCR/kind như trước.
+
+Sau khi kiểm tra dev, dùng đúng tag đã test để promote **AWS staging**:
+
+```bash
+registry=$(terraform -chdir=terraform/eks output -raw ecr_registry)
+image_tag='THAY_BANG_TAG_DA_TEST_O_DEV'
+(
+  cd overlays/aws/staging
+  for service in vote worker result; do
+    kustomize edit set image "ballot-$service=$registry/ballot-$service:$image_tag"
+  done
+)
+kubectl kustomize overlays/aws/staging > /dev/null
+git diff --check
+git add overlays/aws/staging/kustomization.yaml
+git commit -m "promote tested ballot images on EKS"
+git pull --rebase origin main
+git push origin main
+```
+
+### 13.7. Kiểm tra và truy cập
+
+```bash
+kubectl --context=ballot-eks -n argocd get applications
+kubectl --context=ballot-eks -n ballot-dev get deployments,pods,pvc
+kubectl --context=ballot-eks -n ballot-staging get deployments,pods,pvc
+kubectl --context=ballot-eks -n monitoring get pods,pvc
+kubectl --context=ballot-eks top nodes
+kubectl --context=ballot-eks -n ballot-staging rollout status deployment/vote --timeout=5m
+```
+
+Cần bốn Application **Synced / Healthy**, Pod Ready và PVC Bound. Mở từng
+port-forward trong terminal riêng (dùng 28080/28081/4000 để tránh trùng lab kind):
+
+```bash
+kubectl --context=ballot-eks -n ballot-staging port-forward service/vote 28080:8080
+kubectl --context=ballot-eks -n ballot-staging port-forward service/result 28081:8080
+kubectl --context=ballot-eks -n monitoring port-forward service/monitoring-grafana 4000:80
+kubectl --context=ballot-eks -n monitoring port-forward service/monitoring-prometheus 19090:9090
+kubectl --context=ballot-eks -n monitoring port-forward service/monitoring-alertmanager 19093:9093
+```
+
+Vote tại `http://localhost:28080`, result tại `http://localhost:28081`, Grafana
+`http://localhost:4000`. Grafana user `admin`, lấy password từ Secret **trên EKS**:
+
+```bash
+kubectl --context=ballot-eks -n monitoring get secret grafana-admin \
+  -o jsonpath='{.data.admin-password}' | base64 --decode
+```
+
+Dashboard **Ballot / Application** vẫn chọn namespace dev/staging như kind.
+[Demo rollback cũ](docs/rollback-demo.md) giữ nguyên cho kind. Nếu thực hành trên
+AWS, dùng context `ballot-eks`, file `overlays/aws/staging/kustomization.yaml` và
+image `ECR_REGISTRY/ballot-vote:rollback-demo-missing`; revert đúng commit gây lỗi.
+ECR giữ tagged images để các tag cũ còn pull được. Git revert không khôi phục
+nội dung database hoặc volume.
+
+### 13.8. Dọn AWS sau khi học
+
+**Các lệnh này xóa dữ liệu AWS**; backup nếu muốn giữ phiếu hoặc lịch sử metrics.
+Dọn workload/PVC khi node và EBS CSI còn chạy để driver xóa được volume; không
+chạy Terraform destroy trước rồi bỏ lại EBS ngoài state.
+
+```bash
+# Dừng Argo CD tự tạo lại workload. Các Application này không có delete finalizer.
+for application in ballot-dev ballot-staging monitoring platform; do
+  kubectl --context=ballot-eks -n argocd patch application "$application" \
+    --type=merge -p '{"metadata":{"finalizers":null}}'
+  kubectl --context=ballot-eks -n argocd delete application "$application"
+done
+# Xóa CR trước để Operator dọn StatefulSet; sau đó xóa namespace và PVC.
+kubectl --context=ballot-eks -n monitoring delete prometheus,alertmanager --all --wait=true
+kubectl --context=ballot-eks delete namespace ballot-dev ballot-staging monitoring --wait=true
+kubectl --context=ballot-eks get pv
+aws ec2 describe-volumes --region ap-southeast-2 \
+  --filters Name=tag:ebs.csi.aws.com/cluster,Values=true \
+  --query 'Volumes[].{Id:VolumeId,State:State,Tags:Tags}'
+```
+
+Chỉ tiếp tục khi PV của lab đã biến mất và volume EBS tương ứng được xóa.
+Không xóa volume của cluster khác. Nếu ECR còn image, mặc định Terraform từ chối
+xóa repository (`force_delete = false`). Khi đã quyết định xóa toàn bộ lab,
+xóa ba repository kèm image trước, rồi destroy; AWS provider sẽ refresh state:
+
+```bash
+for service in vote worker result; do
+  aws ecr delete-repository --region ap-southeast-2 \
+    --repository-name "ballot-$service" --force
+done
+terraform -chdir=terraform/eks plan -destroy -out=destroy.tfplan
+terraform -chdir=terraform/eks apply destroy.tfplan
+aws eks list-clusters --region ap-southeast-2
+```
+
+Mặc định bước trên giữ S3 backend vì bucket thuộc stack **bootstrap** riêng và
+có `prevent_destroy = true`, `force_destroy = false`. ECR có
+`force_delete = false` để bảo vệ các release cũ. Các cờ này giải thích vì sao
+`terraform destroy` chưa xóa được repository còn image hoặc bucket backend.
+
+Nếu đã xóa EKS trước khi xóa PVC, EBS do CSI tạo có thể còn lại ở trạng thái
+`available`; chúng không nằm trong Terraform state. Xác định đúng volume bằng
+tag `kubernetes.io/cluster/ballot-eks=owned`, namespace/PVC và trạng thái không
+gắn instance. Xóa volume khi đã quyết định bỏ dữ liệu:
+
+```bash
+aws ec2 describe-volumes --region ap-southeast-2 \
+  --filters Name=tag:kubernetes.io/cluster/ballot-eks,Values=owned \
+  --query 'Volumes[].{Id:VolumeId,State:State,SizeGiB:Size,Tags:Tags}'
+# Chỉ thay bằng ID volume của lab đã kiểm tra và đồng ý xóa dữ liệu.
+aws ec2 delete-volume --region ap-southeast-2 --volume-id vol-THAY_BANG_ID_CAN_XOA
+```
+
+#### Xóa cả S3 backend khi kết thúc lab
+
+Chỉ làm phần này khi stack EKS đã destroy xong, không còn managed resource trong
+state EKS và không có lệnh Terraform khác đang chạy. Xóa bucket sẽ xóa cả lịch sử
+state. Với bucket bật versioning, `aws s3 rm --recursive` không xóa hết các version
+và delete marker; cần xóa chúng hoặc để Terraform xử lý bằng `force_destroy`.
+
+Các bước sau chạy cùng một terminal Bash, từ gốc config repo, **khi bucket còn
+tồn tại**. Sao lưu state hiện tại và cấu hình trước:
+
+```bash
+backup_dir="terraform/.cleanup-backups/$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$backup_dir"
+chmod 700 "$backup_dir"
+terraform -chdir=terraform/eks state list
+terraform -chdir=terraform/eks state pull > "$backup_dir/eks-before.tfstate"
+terraform -chdir=terraform/bootstrap state pull > "$backup_dir/bootstrap-before.tfstate"
+cp terraform/eks/versions.tf "$backup_dir/eks-versions.tf"
+cp terraform/bootstrap/main.tf "$backup_dir/bootstrap-main.tf"
+```
+
+Tạm bỏ dòng `backend "s3" {}` trong `terraform/eks/versions.tf`. Di chuyển file
+backend bootstrap vào thư mục backup rồi migrate **cả hai backend** sang local;
+kiểm tra yêu cầu copy state trước khi trả lời `yes`:
+
+```bash
+mv terraform/bootstrap/backend.tf "$backup_dir/bootstrap-backend.tf"
+terraform -chdir=terraform/eks init -migrate-state
+terraform -chdir=terraform/bootstrap init -migrate-state
+terraform -chdir=terraform/bootstrap state list
+```
+
+Nếu `aws_s3_bucket.state` không còn trong bootstrap state nhưng bucket vẫn tồn
+tại, import bucket vào **local state** trước. Bỏ qua lệnh import nếu resource đã
+được quản lý. Dùng đúng tên bucket của tài khoản đang dọn:
+
+```bash
+terraform -chdir=terraform/bootstrap import aws_s3_bucket.state \
+  ballot-tfstate-123456789012-ap-southeast-2
+```
+
+Trong `terraform/bootstrap/main.tf`, tạm đổi `force_destroy = true` và
+`prevent_destroy = false`. Ghi cờ `force_destroy` vào state trước khi destroy:
+
+```bash
+terraform -chdir=terraform/bootstrap plan -target=aws_s3_bucket.state \
+  -out=enable-cleanup.tfplan
+terraform -chdir=terraform/bootstrap apply enable-cleanup.tfplan
+terraform -chdir=terraform/bootstrap plan -destroy -out=delete-backend.tfplan
+terraform -chdir=terraform/bootstrap apply delete-backend.tfplan
+```
+
+`-target` ở đây phục vụ khôi phục quyền quản lý bucket còn sót trước khi xóa;
+plan đầu chỉ được cập nhật bucket đã có, không tạo tài nguyên mới. Destroy plan
+chỉ được xóa tài nguyên S3 của bootstrap. Vì backend đã local, Terraform lưu
+state sau destroy trên máy thay vì ghi vào bucket vừa bị xóa.
+
+Khôi phục cấu hình nguồn đã sao lưu để giữ các cờ bảo vệ cho lần dựng tiếp theo.
+Giữ file `bootstrap-backend.tf` trong thư mục backup vì bucket cũ đã bị xóa:
+
+```bash
+cp "$backup_dir/eks-versions.tf" terraform/eks/versions.tf
+cp "$backup_dir/bootstrap-main.tf" terraform/bootstrap/main.tf
+```
+
+Thư mục `.cleanup-backups/` và các state local được Git ignore. Đây là backup
+metadata Terraform, không phải backup dữ liệu PostgreSQL/Redis hoặc metrics.
+Muốn dựng lại, chạy bootstrap với local backend theo 13.2, tạo bucket mới rồi
+migrate bootstrap state lên S3. Khi init EKS, dùng
+`terraform -chdir=terraform/eks init -reconfigure -backend-config=sydney.backend.hcl`
+để kết nối backend S3 mới sau khi state EKS cũ đã rỗng.
+
+Không dùng `terraform state rm` để giả vờ tài nguyên đã được dọn. Kiểm tra thêm
+EBS, NAT Gateway/EIP, Load Balancer (nếu tự tạo sau này) và billing trên Console.
+
 ## Tài liệu tham khảo
 
 - [Kubernetes — Kustomize](https://kubernetes.io/docs/tasks/manage-kubernetes-objects/kustomization/)
@@ -812,3 +1255,12 @@ bước 8; cluster cũ chứa cả cấu hình Argo CD và credentials kết n�
 - [Server-side apply](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-options/#server-side-apply)
 - [Startup probe](https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/)
 - [Prometheus rule tests](https://prometheus.io/docs/prometheus/latest/configuration/unit_testing_rules/)
+
+- [Terraform S3 backend và native locking](https://developer.hashicorp.com/terraform/language/backend/s3)
+- [EKS Kubernetes versions](https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions.html)
+- [EBS CSI trên EKS](https://docs.aws.amazon.com/eks/latest/userguide/ebs-csi.html)
+- [GitHub OIDC trên AWS](https://github.com/aws-actions/configure-aws-credentials)
+
+- [S3 — xóa object versions và delete markers](https://docs.aws.amazon.com/AmazonS3/latest/userguide/DeletingObjectVersions.html)
+- [Terraform — prevent_destroy](https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle#prevent_destroy)
+- [Terraform — mock provider tests](https://developer.hashicorp.com/terraform/language/tests/mocking)

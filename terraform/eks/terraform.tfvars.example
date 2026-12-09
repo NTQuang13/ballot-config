@@ -1,0 +1,11 @@
+region              = "ap-southeast-2"
+cluster_name        = "ballot-eks"
+kubernetes_version  = "1.37"
+admin_principal_arn = "arn:aws:iam::123456789012:user/your-user"
+admin_cidrs         = ["203.0.113.10/32"]
+node_instance_type  = "m7i-flex.large"
+
+# For this app repo (created after GitHub introduced immutable OIDC subjects).
+github_oidc_subject = "repo:NTQuang13@180521235/ballot-app@1488823375:ref:refs/heads/main"
+# If your account already has the GitHub OIDC provider, reuse its ARN.
+# existing_github_oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"
