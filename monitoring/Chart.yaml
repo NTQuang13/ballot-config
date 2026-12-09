@@ -1,0 +1,9 @@
+apiVersion: v2
+name: ballot-monitoring
+description: Monitoring for the Ballot kind lab, managed by Argo CD.
+type: application
+version: 0.1.0
+dependencies:
+  - name: kube-prometheus-stack
+    version: 94.6.0
+    repository: https://prometheus-community.github.io/helm-charts

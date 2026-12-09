@@ -1,0 +1,114 @@
+rule_files:
+  - ../rules/ballot.yaml
+evaluation_interval: 1m
+
+tests:
+  - name: Healthy deployments and unrelated namespaces do not alert
+    interval: 1m
+    input_series:
+      - series: 'kube_deployment_spec_replicas{namespace="ballot-dev",deployment="vote"}'
+        values: '1x10'
+      - series: 'kube_deployment_status_replicas_available{namespace="ballot-dev",deployment="vote"}'
+        values: '1x10'
+      - series: 'kube_deployment_status_replicas_updated{namespace="ballot-dev",deployment="vote"}'
+        values: '1x10'
+      - series: 'kube_deployment_spec_replicas{namespace="unrelated",deployment="vote"}'
+        values: '2x10'
+      - series: 'kube_deployment_status_replicas_available{namespace="unrelated",deployment="vote"}'
+        values: '0x10'
+      - series: 'kube_deployment_status_replicas_updated{namespace="unrelated",deployment="vote"}'
+        values: '0x10'
+      - series: 'kube_pod_container_status_restarts_total{namespace="unrelated",pod="vote-1",container="vote"}'
+        values: '0+2x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: BallotDeploymentUnavailable
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BallotRolloutStuck
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BallotContainerRestarts
+        exp_alerts: []
+
+  - name: Unavailable replicas alert after delay and resolve after recovery
+    interval: 1m
+    input_series:
+      - series: 'kube_deployment_spec_replicas{namespace="ballot-dev",deployment="vote"}'
+        values: '1x10'
+      - series: 'kube_deployment_status_replicas_available{namespace="ballot-dev",deployment="vote"}'
+        values: '0x4 1x5'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: BallotDeploymentUnavailable
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: BallotDeploymentUnavailable
+        exp_alerts:
+          - exp_labels:
+              namespace: ballot-dev
+              deployment: vote
+              severity: warning
+              team: ballot
+            exp_annotations:
+              summary: Deployment ballot-dev/vote lacks available replicas
+              description: Available replicas have stayed below desired replicas for 2 minutes. Check readiness, events and dependencies.
+      - eval_time: 8m
+        alertname: BallotDeploymentUnavailable
+        exp_alerts: []
+
+  - name: Failed staging rollout alerts even while old replicas serve traffic
+    interval: 1m
+    input_series:
+      - series: 'kube_deployment_spec_replicas{namespace="ballot-staging",deployment="vote"}'
+        values: '2x10'
+      - series: 'kube_deployment_status_replicas_available{namespace="ballot-staging",deployment="vote"}'
+        values: '2x10'
+      - series: 'kube_deployment_status_replicas_updated{namespace="ballot-staging",deployment="vote"}'
+        values: '1x4 2x5'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: BallotRolloutStuck
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: BallotRolloutStuck
+        exp_alerts:
+          - exp_labels:
+              namespace: ballot-staging
+              deployment: vote
+              severity: warning
+              team: ballot
+            exp_annotations:
+              summary: Rollout ballot-staging/vote is incomplete
+              description: Updated replicas have stayed below desired replicas for 2 minutes. Check the image tag and Pod events; revert the config commit if needed.
+      - eval_time: 3m
+        alertname: BallotDeploymentUnavailable
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BallotRolloutStuck
+        exp_alerts: []
+
+  - name: Repeated restarts alert and resolve when the counter stops growing
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{namespace="ballot-dev",pod="worker-1",container="worker"}'
+        values: '0+1x10 10x15'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: BallotContainerRestarts
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BallotContainerRestarts
+        exp_alerts:
+          - exp_labels:
+              namespace: ballot-dev
+              pod: worker-1
+              container: worker
+              severity: warning
+              team: ballot
+            exp_annotations:
+              summary: Container ballot-dev/worker-1/worker keeps restarting
+              description: More than 3 restarts in 5 minutes, sustained for 2 minutes. Inspect previous logs, probes and memory limits.
+      - eval_time: 20m
+        alertname: BallotContainerRestarts
+        exp_alerts: []

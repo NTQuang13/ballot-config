@@ -1,0 +1,46 @@
+groups:
+  - name: ballot.workloads
+    rules:
+      - alert: BallotDeploymentUnavailable
+        expr: |
+          max by (namespace, deployment) (
+            kube_deployment_status_replicas_available{namespace=~"ballot-(dev|staging)"}
+          ) < max by (namespace, deployment) (
+            kube_deployment_spec_replicas{namespace=~"ballot-(dev|staging)"}
+          )
+        for: 2m
+        labels:
+          severity: warning
+          team: ballot
+        annotations:
+          summary: 'Deployment {{ $labels.namespace }}/{{ $labels.deployment }} lacks available replicas'
+          description: 'Available replicas have stayed below desired replicas for 2 minutes. Check readiness, events and dependencies.'
+
+      - alert: BallotRolloutStuck
+        # Old Pods can still serve traffic while the new image cannot start.
+        expr: |
+          max by (namespace, deployment) (
+            kube_deployment_status_replicas_updated{namespace=~"ballot-(dev|staging)"}
+          ) < max by (namespace, deployment) (
+            kube_deployment_spec_replicas{namespace=~"ballot-(dev|staging)"}
+          )
+        for: 2m
+        labels:
+          severity: warning
+          team: ballot
+        annotations:
+          summary: 'Rollout {{ $labels.namespace }}/{{ $labels.deployment }} is incomplete'
+          description: 'Updated replicas have stayed below desired replicas for 2 minutes. Check the image tag and Pod events; revert the config commit if needed.'
+
+      - alert: BallotContainerRestarts
+        expr: |
+          sum by (namespace, pod, container) (
+            increase(kube_pod_container_status_restarts_total{namespace=~"ballot-(dev|staging)"}[5m])
+          ) > 3
+        for: 2m
+        labels:
+          severity: warning
+          team: ballot
+        annotations:
+          summary: 'Container {{ $labels.namespace }}/{{ $labels.pod }}/{{ $labels.container }} keeps restarting'
+          description: 'More than 3 restarts in 5 minutes, sustained for 2 minutes. Inspect previous logs, probes and memory limits.'

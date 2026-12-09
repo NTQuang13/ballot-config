@@ -2,9 +2,11 @@
 
 Thư mục này là gốc của **config repo** riêng. `ballot-app` giữ source code,
 Dockerfile và test; `ballot-config` giữ trạng thái Kubernetes mong muốn.
-Hai Application Argo CD theo dõi nhánh `main`, tự đồng bộ dev và staging.
+Hai Application app theo dõi nhánh `main`, tự đồng bộ dev và staging;
+Application `monitoring` bổ sung Prometheus/Grafana ở bước 10.
 Các bước 3–6 dùng để học triển khai thủ công; bước 8 chuyển sang GitOps.
 Bước 9 mô tả CI với GHCR, promote staging và rollback image.
+Bước 10 thêm monitoring; bước 11 là kịch bản demo rollback có quan sát bằng Grafana.
 
 ## 1. Hiểu cấu trúc trước khi deploy
 
@@ -12,7 +14,8 @@ Bước 9 mô tả CI với GHCR, promote staging và rollback image.
 ballot-config/
 ├── argocd/
 │   ├── ballot-dev.yaml
-│   └── ballot-staging.yaml
+│   ├── ballot-staging.yaml
+│   └── monitoring.yaml
 ├── base/
 │   ├── kustomization.yaml
 │   ├── vote.yaml
@@ -20,13 +23,23 @@ ballot-config/
 │   ├── result.yaml
 │   ├── redis.yaml
 │   └── db.yaml
-└── overlays/
-    ├── dev/
-    │   ├── kustomization.yaml
-    │   └── namespace.yaml
-    └── staging/
-        ├── kustomization.yaml
-        └── namespace.yaml
+├── overlays/
+│   ├── dev/
+│   │   ├── kustomization.yaml
+│   │   └── namespace.yaml
+│   └── staging/
+│       ├── kustomization.yaml
+│       └── namespace.yaml
+├── monitoring/              # Helm wrapper: kube-prometheus-stack + dashboard/rule
+│   ├── Chart.yaml
+│   ├── Chart.lock
+│   ├── values.yaml
+│   ├── templates/
+│   ├── dashboards/
+│   ├── rules/
+│   └── tests/
+└── docs/
+    └── rollback-demo.md
 ```
 
 `base/` mô tả Deployment, Service, PVC và cấu hình chung, không gắn namespace
@@ -449,10 +462,29 @@ từ local sang GHCR có thể đưa overlay về `ballot-*:v1`; các image loca
 còn trong node kind hoặc được build/load lại theo bước 3. Rollback image không
 khôi phục dữ liệu DB/PVC. Lần CI mới cập nhật dev sẽ triển khai phiên bản mới tiếp.
 
-## 10. Xóa môi trường và dọn cluster
+## 10. Monitoring với Prometheus và Grafana
+
+Xem [hướng dẫn monitoring](monitoring/README.md) để kiểm tra Helm chart, tạo Secret
+Grafana, push cấu hình rồi bootstrap Application `monitoring` vào Argo CD.
+Stack dùng chung cho dev/staging, có hai dashboard tự viết và ba alert cho Ballot.
+App vẫn dùng Kustomize; riêng monitoring dùng Helm qua Argo CD.
+
+Dashboard lấy metrics từ kube-state-metrics, kubelet/cAdvisor và node-exporter.
+Không thêm custom metrics `/metrics` vào app. Monitoring ở đây cho biết sức khỏe
+workload và cluster; chưa đo latency HTTP, số phiếu bầu hoặc Redis/DB bên trong.
+
+## 11. Demo rollback qua Git revert
+
+Làm theo [kịch bản demo](docs/rollback-demo.md): kiểm tra baseline staging → commit
+image tag không tồn tại → quan sát Pod lỗi và alert → revert đúng commit → push
+để Argo CD khôi phục cấu hình. Kịch bản chỉ sửa image vote của staging và giữ
+nguyên dữ liệu; thực hiện sau khi cả app và monitoring đã hoạt động.
+
+## 12. Xóa môi trường và dọn cluster
 
 Dừng các lệnh `port-forward` bằng `Ctrl+C` ở terminal đang chạy chúng. Các lệnh
 xóa overlay bên dưới chạy trong thư mục `ballot-config/`.
+Để gỡ riêng Prometheus/Grafana, làm theo phần [gỡ monitoring](monitoring/README.md#6-gỡ-monitoring).
 
 ### Dừng Argo CD quản lý trước khi xóa môi trường
 

@@ -12,6 +12,9 @@ kubeconfig.*
 # Generated manifests
 rendered/
 
+# Helm dependencies downloaded from Chart.lock
+monitoring/charts/
+
 # Editor and OS files
 .idea/
 .vscode/

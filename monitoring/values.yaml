@@ -1,0 +1,147 @@
+# These settings belong to the dependency, not to the wrapper chart.
+kube-prometheus-stack:
+  fullnameOverride: monitoring
+
+  # kind does not expose these control-plane metrics to the default monitors.
+  kubeEtcd:
+    enabled: false
+  kubeControllerManager:
+    enabled: false
+  kubeScheduler:
+    enabled: false
+  kubeProxy:
+    enabled: false
+  defaultRules:
+    rules:
+      etcd: false
+      kubeControllerManager: false
+      kubeSchedulerAlerting: false
+      kubeSchedulerRecording: false
+      kubeProxy: false
+
+  prometheusOperator:
+    # Local lab: validate custom rules with promtool instead of a webhook Job.
+    admissionWebhooks:
+      enabled: false
+    tls:
+      enabled: false
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
+
+  prometheus:
+    prometheusSpec:
+      replicas: 1
+      scrapeInterval: 30s
+      evaluationInterval: 30s
+      retention: 24h
+      retentionSize: 2GB
+      # Match the release label on both chart rules and our Ballot rules.
+      ruleSelector:
+        matchLabels:
+          release: monitoring
+      ruleNamespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+      resources:
+        requests:
+          cpu: 200m
+          memory: 256Mi
+        limits:
+          cpu: "1"
+          memory: 768Mi
+      storageSpec:
+        volumeClaimTemplate:
+          spec:
+            accessModes: [ReadWriteOnce]
+            resources:
+              requests:
+                storage: 3Gi
+
+  alertmanager:
+    # Alerts are visible locally; no external receiver or credentials in Git.
+    config:
+      global:
+        resolve_timeout: 5m
+      route:
+        group_by: [alertname, namespace]
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 4h
+        receiver: "null"
+        routes: []
+      receivers:
+        - name: "null"
+    alertmanagerSpec:
+      replicas: 1
+      resources:
+        requests:
+          cpu: 25m
+          memory: 32Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+      storage:
+        volumeClaimTemplate:
+          spec:
+            accessModes: [ReadWriteOnce]
+            resources:
+              requests:
+                storage: 1Gi
+
+  grafana:
+    fullnameOverride: monitoring-grafana
+    testFramework:
+      enabled: false
+    admin:
+      existingSecret: grafana-admin
+      userKey: admin-user
+      passwordKey: admin-password
+    # Dashboards and datasources are provisioned from Git, not the local DB.
+    persistence:
+      enabled: false
+    defaultDashboardsEnabled: true
+    sidecar:
+      dashboards:
+        enabled: true
+        label: grafana_dashboard
+        labelValue: "1"
+        searchNamespace: monitoring
+      datasources:
+        uid: prometheus
+      resources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          cpu: 100m
+          memory: 128Mi
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
+
+  kube-state-metrics:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 32Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
+
+  prometheus-node-exporter:
+    resources:
+      requests:
+        cpu: 25m
+        memory: 32Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
