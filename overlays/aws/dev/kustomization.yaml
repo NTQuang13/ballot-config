@@ -4,24 +4,27 @@ resources:
 - ../../../base
 - namespace.yaml
 images:
-- name: ballot-vote
-  newName: 119331772217.dkr.ecr.ap-southeast-2.amazonaws.com/ballot-vote
-  newTag: sha-e0df52e72b50406fde59f0e26a2e1546a65723fa-48234017719-1
-- name: ballot-worker
-  newName: 119331772217.dkr.ecr.ap-southeast-2.amazonaws.com/ballot-worker
-  newTag: sha-e0df52e72b50406fde59f0e26a2e1546a65723fa-48234017719-1
 - name: ballot-result
   newName: 119331772217.dkr.ecr.ap-southeast-2.amazonaws.com/ballot-result
-  newTag: sha-e0df52e72b50406fde59f0e26a2e1546a65723fa-48234017719-1
+  newTag: sha-aedfcfbc569f8342ce5d899f9f4930149e74eede-48353614483-2
+- name: ballot-vote
+  newName: 119331772217.dkr.ecr.ap-southeast-2.amazonaws.com/ballot-vote
+  newTag: sha-aedfcfbc569f8342ce5d899f9f4930149e74eede-48353614483-2
+- name: ballot-worker
+  newName: 119331772217.dkr.ecr.ap-southeast-2.amazonaws.com/ballot-worker
+  newTag: sha-aedfcfbc569f8342ce5d899f9f4930149e74eede-48353614483-2
 patches:
-- target:
+- patch: |
+    - op: add
+      path: /spec/storageClassName
+      value: gp3
+  target:
     kind: PersistentVolumeClaim
-  patch: "- op: add\n  path: /spec/storageClassName\n  value: gp3\n"
 namespace: ballot-dev
 replicas:
-- name: vote
-  count: 1
-- name: worker
-  count: 1
-- name: result
-  count: 1
+- count: 1
+  name: vote
+- count: 1
+  name: worker
+- count: 1
+  name: result
