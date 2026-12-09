@@ -119,10 +119,23 @@ giúp apply các CRD lớn, tránh giới hạn annotation của client-side app
 kubectl --context=kind-ballot -n monitoring get pods,services,pvc
 kubectl --context=kind-ballot -n monitoring get prometheus,alertmanager,prometheusrules
 kubectl --context=kind-ballot -n monitoring rollout status \
-  deployment/monitoring-grafana --timeout=300s
+  deployment/monitoring-grafana --timeout=600s
 ```
 
 Pod Grafana cần Secret `grafana-admin`; Prometheus và Alertmanager cần PVC Bound.
+Nếu events báo `secret "grafana-admin" not found`, tạo Secret theo lệnh ở trên
+trong đúng namespace `monitoring`; kubelet sẽ tự thử lại, không cần xóa Pod.
+Prometheus/Alertmanager có thể tạm `Degraded` khi Pod chưa Ready trong lần pull
+image đầu tiên. Xem events để phân biệt đang tải image với `ImagePullBackOff`.
+
+Grafana cần thời gian migration SQLite và nạp plugin trước khi HTTP server sẵn
+sàng. `startupProbe` cho phép tối đa 5 phút sau khi container chạy, giữ liveness
+và readiness chờ tới khi `/healthz` trả thành công. Nếu restart kèm liveness lỗi
+trong lúc log vẫn đang migration, kiểm tra cấu hình này đã được Argo CD sync;
+xem `kubectl logs --previous` để phân biệt với lỗi cấu hình hoặc `OOMKilled`.
+Sau khi Grafana khởi động, readiness `/api/health` vẫn quyết định Pod có phục vụ
+được hay không. Secret được tạo ngoài Git; không commit mật khẩu vào values.
+
 Nếu `Pending`, xem `describe pod` và events để phân biệt thiếu tài nguyên với PVC
 chưa provision. Máy cần đủ RAM cho cả Ballot, Argo CD và monitoring; tăng tài
 nguyên Docker khi thiếu, không giảm requests một cách tùy ý để ép scheduling.
@@ -229,4 +242,5 @@ khi Git đã có chart.
 Tham khảo: [kube-prometheus-stack](https://github.com/prometheus-community/helm-charts/tree/kube-prometheus-stack-94.6.0/charts/kube-prometheus-stack),
 [Argo CD Helm](https://argo-cd.readthedocs.io/en/stable/user-guide/helm/),
 [Server-side apply](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-options/#server-side-apply),
+[Startup probe](https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/),
 [Prometheus rule tests](https://prometheus.io/docs/prometheus/latest/configuration/unit_testing_rules/).

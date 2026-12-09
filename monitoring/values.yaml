@@ -95,6 +95,15 @@ kube-prometheus-stack:
 
   grafana:
     fullnameOverride: monitoring-grafana
+    # Cold starts perform SQLite migrations and load plugins before serving HTTP.
+    # Hold off liveness checks for up to 5 minutes during startup.
+    startupProbe:
+      httpGet:
+        path: /healthz
+        port: grafana
+      periodSeconds: 5
+      timeoutSeconds: 3
+      failureThreshold: 60
     testFramework:
       enabled: false
     admin:
