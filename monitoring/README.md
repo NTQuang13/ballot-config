@@ -136,6 +136,44 @@ xem `kubectl logs --previous` để phân biệt với lỗi cấu hình hoặc 
 Sau khi Grafana khởi động, readiness `/api/health` vẫn quyết định Pod có phục vụ
 được hay không. Secret được tạo ngoài Git; không commit mật khẩu vào values.
 
+Nếu đã có startup probe mà Application vẫn `Progressing` lâu và Grafana restart,
+đọc log **đúng Pod mới nhất**, gồm log trước lần restart:
+
+```bash
+kubectl --context=kind-ballot -n monitoring get pods \
+  -l app.kubernetes.io/name=grafana --sort-by=.metadata.creationTimestamp
+grafana_pod=$(kubectl --context=kind-ballot -n monitoring get pods \
+  -l app.kubernetes.io/name=grafana --sort-by=.metadata.creationTimestamp \
+  -o jsonpath='{.items[-1].metadata.name}')
+kubectl --context=kind-ballot -n monitoring logs "$grafana_pod" -c grafana --tail=80
+kubectl --context=kind-ballot -n monitoring logs "$grafana_pod" -c grafana \
+  --previous --tail=80
+```
+
+`--previous` chỉ có dữ liệu sau khi container từng restart. Khi rolling update
+còn Pod cũ, `logs deployment/monitoring-grafana` có thể chọn Pod cũ và gây hiểu
+nhầm về trạng thái bản sửa. Metrics throttling có thể kiểm tra trong Prometheus:
+
+```promql
+sum by (pod) (
+  rate(container_cpu_cfs_throttled_periods_total{namespace="monitoring",container="grafana"}[2m])
+)
+/
+sum by (pod) (
+  rate(container_cpu_cfs_periods_total{namespace="monitoring",container="grafana"}[2m])
+)
+```
+
+Giá trị gần 1 nghĩa là phần lớn chu kỳ CPU có throttling; kết hợp CPU usage và
+log để đánh giá. Cấu hình Grafana hiện request `500m` CPU / `256Mi` RAM, limit
+`2` CPU / `768Mi` RAM. Giới hạn cũ `500m` / `256Mi` không đủ dư địa khởi động
+cho Grafana 13 trên lab này. Startup probe một mình chưa giải quyết được vấn đề.
+
+Grafana dùng `Recreate` để dừng Pod cũ trước khi tạo Pod mới, hạn chế tranh tài
+nguyên trong lab một node. UI Grafana gián đoạn lúc cập nhật; Prometheus và
+Alertmanager vẫn chạy riêng. Sau thay đổi, commit/push để Argo CD sync; kiểm tra
+Pod mới dùng đúng resources và strategy, thay vì scale/xóa Pod liên tục.
+
 Nếu `Pending`, xem `describe pod` và events để phân biệt thiếu tài nguyên với PVC
 chưa provision. Máy cần đủ RAM cho cả Ballot, Argo CD và monitoring; tăng tài
 nguyên Docker khi thiếu, không giảm requests một cách tùy ý để ép scheduling.
