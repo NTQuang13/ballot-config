@@ -9,7 +9,7 @@ resources:
 
 replicas:
   - name: vote
-    count: 1
+    count: 2
   - name: worker
     count: 1
   - name: result
