@@ -18,10 +18,10 @@ replicas:
 images:
 - name: ballot-result
   newName: ghcr.io/ntquang13/ballot-result
-  newTag: sha-55b7c2ba2fd16891811b2e5e02d5a9664198f531-48229779607-2
+  newTag: sha-e0df52e72b50406fde59f0e26a2e1546a65723fa-48234017719-1
 - name: ballot-vote
   newName: ghcr.io/ntquang13/ballot-vote
-  newTag: sha-55b7c2ba2fd16891811b2e5e02d5a9664198f531-48229779607-2
+  newTag: sha-e0df52e72b50406fde59f0e26a2e1546a65723fa-48234017719-1
 - name: ballot-worker
   newName: ghcr.io/ntquang13/ballot-worker
-  newTag: sha-55b7c2ba2fd16891811b2e5e02d5a9664198f531-48229779607-2
+  newTag: sha-e0df52e72b50406fde59f0e26a2e1546a65723fa-48234017719-1
