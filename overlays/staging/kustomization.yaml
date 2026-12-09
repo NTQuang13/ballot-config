@@ -17,7 +17,8 @@ replicas:
 
 images:
   - name: ballot-vote
-    newTag: v1
+    newName: ghcr.io/ntquang13/ballot-vote
+    newTag: rollback-demo-missing
   - name: ballot-worker
     newTag: v1
   - name: ballot-result
