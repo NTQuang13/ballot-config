@@ -4,6 +4,7 @@ Thư mục này là gốc của **config repo** riêng. `ballot-app` giữ sourc
 Dockerfile và test; `ballot-config` giữ trạng thái Kubernetes mong muốn.
 Hai Application Argo CD theo dõi nhánh `main`, tự đồng bộ dev và staging.
 Các bước 3–6 dùng để học triển khai thủ công; bước 8 chuyển sang GitOps.
+Bước 9 mô tả CI với GHCR, promote staging và rollback image.
 
 ## 1. Hiểu cấu trúc trước khi deploy
 
@@ -42,11 +43,12 @@ Deployment, Service… mới là các đối tượng được gửi tới Kuber
 | Namespace                       | `ballot-dev` | `ballot-staging` |
 | Replicas vote / worker / result | 1 / 1 / 1    | 2 / 2 / 2        |
 | Replicas Redis / PostgreSQL     | 1 / 1        | 1 / 1            |
-| Tag của ba app lúc bắt đầu      | `v1`         | `v1`             |
+| Image của ba app                | GHCR, do CI cập nhật | `v1` local hoặc GHCR khi promote |
 | Redis PVC / PostgreSQL PVC      | 1Gi / 2Gi    | 1Gi / 2Gi        |
 
-Hai overlay bắt đầu cùng tag để dùng lại image đã kiểm tra. Có thể đổi tag từng
-môi trường độc lập; tên Service, Secret, PVC giống nhau nhưng thuộc namespace khác
+Ban đầu hai overlay dùng image local tag `v1`. Sau bước CI, dev dùng GHCR;
+staging chỉ đổi khi bạn promote và có thể quay lại `v1` khi revert lần promote đầu.
+Có thể đổi tag từng môi trường độc lập; tên Service, Secret, PVC giống nhau nhưng thuộc namespace khác
 nên dữ liệu của hai môi trường tách biệt. Namespace không tự chặn traffic mạng
 giữa các môi trường.
 
@@ -75,8 +77,9 @@ images:
 - `replicas.name` khớp với `metadata.name` của Deployment. `count` ghi đè
   `spec.replicas` trong base; các Deployment không được liệt kê giữ nguyên.
 - `images.name` khớp tên image trong base, ở đây là `ballot-vote`, không phải tên
-  container `vote`. `newTag` thay tag. Khi chuyển sang ECR, có thể bổ sung
-  `newName` bằng URI repository ECR.
+  container `vote`. `newTag` thay tag; `newName` thay tên đầy đủ của image,
+  ví dụ `ghcr.io/ntquang13/ballot-vote`. Khi chuyển sang ECR, đổi `newName`
+  thành URI repository ECR.
 
 Các trường có sẵn này đủ cho bài học. Khi cần đổi cấu trúc như resources hoặc
 probe theo môi trường, dùng `patches` thay vì nhân bản manifest.
@@ -92,6 +95,10 @@ và kích hoạt rollout. Kustomize không tự xóa ConfigMap hash cũ khi dùn
 Yêu cầu Docker, kind và kubectl có tích hợp Kustomize. Các lệnh dưới dùng Bash.
 Nếu clone hai repo từ GitHub, đặt chúng cạnh nhau dưới cùng một thư mục workspace.
 Chạy từ thư mục workspace chứa cả `ballot-app/` và `ballot-config/`:
+
+Các lệnh build/load dưới đây dành cho overlay dùng image local `ballot-*:v1`.
+Nếu overlay đã trỏ tới GHCR, bỏ qua build/load: kind pull image public trực tiếp
+từ registry. Xem `images` trong overlay và kiểm tra bằng `kubectl kustomize`.
 
 ```bash
 kind create cluster --name ballot --wait 120s
@@ -298,8 +305,9 @@ và nhập URL repo phía trên. Repo public không cần credentials; repo priv
 GitHub username và Personal Access Token có quyền đọc repo trong trường Password.
 Không lưu token hoặc credentials của repo vào manifest. Kiểm tra kết nối thành công.
 
-Trước khi đồng bộ, bảo đảm image đúng tag đã load vào kind và Secret `ballot-db`
-đã có trong từng namespace theo bước 5/6. Nếu bắt đầu trực tiếp bằng Argo CD,
+Trước khi đồng bộ, bảo đảm image local đúng tên/tag đã load vào kind, hoặc image
+GHCR trong overlay đã publish và cluster có thể pull. Secret `ballot-db`
+phải có trong từng namespace theo bước 5/6. Nếu bắt đầu trực tiếp bằng Argo CD,
 chỉ chạy phần tạo Namespace/Secret trong các bước đó, bỏ qua `apply -k`.
 Nếu app đã deploy thủ công, giữ tài nguyên hiện có để Argo CD tiếp quản.
 
@@ -359,16 +367,89 @@ git push origin main
 Bấm **Refresh** trong UI để yêu cầu kiểm tra Git sớm hơn; quan sát Deployment
 vote tăng lên hai replicas. Để rollback, dùng `git revert <mã-commit>` rồi
 `git push origin main`; Argo CD đồng bộ trạng thái đã khôi phục.
-Khi đổi image, build/load tag mới vào kind trước khi push thay đổi `newTag`.
+Khi dùng image local, build/load tag mới vào kind trước khi push thay đổi `newTag`.
+Khi dùng GHCR, publish image trước khi cập nhật Git theo bước 9.
 
 | Hiện tượng                   | Kiểm tra                                          |
 | ---------------------------- | ------------------------------------------------- |
 | `ComparisonError`            | URL repo, credentials, nhánh và đường dẫn overlay |
-| `ImagePullBackOff`           | Image đúng tên/tag đã load vào cluster kind chưa  |
+| `ImagePullBackOff`           | Image local đã load, hoặc image GHCR tồn tại và có quyền pull |
 | `CreateContainerConfigError` | Secret `ballot-db` và key `password`              |
 | Pod `Pending`                | Tài nguyên node, PVC và StorageClass              |
 
-## 9. Xóa môi trường và dọn cluster
+## 9. CI với GHCR, promote staging và rollback image
+
+Workflow nằm trong [ballot-app](https://github.com/NTQuang13/ballot-app), không nằm
+trong config repo: test → build/push ba image → commit vào `overlays/dev` → Argo CD
+đồng bộ. Cấu hình `CONFIG_REPO_TOKEN` và quyền GHCR theo README của app repo.
+Workflow chỉ cập nhật dev; cả hai Application vẫn theo dõi `main`, nhưng staging
+chỉ đổi image khi có commit sửa overlay staging.
+
+Ví dụ một mục image sau khi CI chạy:
+
+```yaml
+images:
+  - name: ballot-vote
+    newName: ghcr.io/ntquang13/ballot-vote
+    newTag: sha-<commit-sha>-<run-id>-<attempt-tao-tag>
+```
+
+Đây là minh họa định dạng; không dùng placeholder làm tag triển khai.
+Cả ba app dùng tag do workflow tạo sau khi test thành công. Tag được truyền qua
+job output để lần chạy lại riêng job thất bại không trỏ sang tag chưa publish.
+GHCR package mới mặc định private; chuyển cả ba thành Public để kind pull không
+cần credentials, hoặc cấu hình `imagePullSecrets` nếu giữ private.
+Argo CD đọc Git và Kubernetes pull image; credentials Git của Argo CD không cấp
+quyền pull image từ registry.
+
+### Promote phiên bản đã kiểm tra lên staging
+
+Chạy từ config repo, cập nhật bản local sau khi bot đã push:
+
+```bash
+git pull --ff-only origin main
+```
+
+Sau khi kiểm tra dev, chép ba mục trong `images` của `overlays/dev/kustomization.yaml`
+sang `overlays/staging/kustomization.yaml`, gồm cả `name`, `newName`, `newTag`.
+Giữ namespace và replicas của staging. Review image trước khi push:
+
+```bash
+kubectl kustomize overlays/staging > /dev/null
+git diff -- overlays/staging/kustomization.yaml
+git add overlays/staging/kustomization.yaml
+git commit -m "chore(staging): promote tested ballot images"
+git push origin main
+
+kubectl --context=kind-ballot -n argocd get applications
+kubectl --context=kind-ballot -n ballot-staging get deployments,pods
+```
+
+Chờ Argo CD đồng bộ commit mới và ba Deployment hoàn tất rollout trước khi thử app.
+Promote dùng lại image đã kiểm tra; không build lại cho staging.
+
+### Rollback qua Git
+
+```bash
+git pull --ff-only origin main
+git log --oneline -10
+# Thay abc1234 bằng mã commit cập nhật image cần rollback.
+image_commit=abc1234
+git show "$image_commit"
+git revert "$image_commit"
+git push origin main
+```
+
+Chọn commit promote để rollback staging; chọn commit `chore(dev): update ballot images...`
+để rollback dev. Revert môi trường này không đổi image của môi trường kia.
+Commit sửa README hoặc Application không phải commit cập nhật image.
+
+Giữ image cũ trên GHCR để cluster còn pull khi rollback. Revert lần chuyển đầu
+từ local sang GHCR có thể đưa overlay về `ballot-*:v1`; các image local này phải
+còn trong node kind hoặc được build/load lại theo bước 3. Rollback image không
+khôi phục dữ liệu DB/PVC. Lần CI mới cập nhật dev sẽ triển khai phiên bản mới tiếp.
+
+## 10. Xóa môi trường và dọn cluster
 
 Dừng các lệnh `port-forward` bằng `Ctrl+C` ở terminal đang chạy chúng. Các lệnh
 xóa overlay bên dưới chạy trong thư mục `ballot-config/`.
@@ -436,7 +517,7 @@ kind get clusters
 Lệnh này xóa cluster `ballot`, cả hai môi trường, image đã load trong node và dữ
 liệu local-path bên trong node container. Không cần xóa từng overlay trước.
 Source code, manifest và image đã build trong Docker trên máy vẫn còn.
-Muốn học lại từ đầu, tạo cluster và load image theo bước 3, rồi tạo Secret theo
+Muốn học lại từ đầu, tạo cluster và chuẩn bị image local/GHCR theo bước 3, rồi tạo Secret theo
 bước 5/6. Với GitOps, cài lại Argo CD, kết nối lại repo và apply Application theo
 bước 8; cluster cũ chứa cả cấu hình Argo CD và credentials kết nối repo.
 
@@ -444,4 +525,5 @@ Tài liệu tham khảo: [Kubernetes — Kustomize](https://kubernetes.io/docs/t
 [kind — Quick Start](https://kind.sigs.k8s.io/docs/user/quick-start/),
 [Argo CD — Getting Started](https://argo-cd.readthedocs.io/en/stable/getting_started/),
 [Argo CD — Sync Options](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-options/),
-[Argo CD — App Deletion](https://argo-cd.readthedocs.io/en/stable/user-guide/app_deletion/).
+[Argo CD — App Deletion](https://argo-cd.readthedocs.io/en/stable/user-guide/app_deletion/),
+[GitHub — GHCR](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
