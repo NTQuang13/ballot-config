@@ -1,0 +1,22 @@
+# Local environment and credentials
+.env
+.env.*
+*.local.yaml
+*.secret.yaml
+*.secret.yml
+secrets/
+.kube/
+kubeconfig
+kubeconfig.*
+
+# Generated manifests
+rendered/
+
+# Editor and OS files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db

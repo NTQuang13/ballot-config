@@ -1,0 +1,25 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - vote.yaml
+  - worker.yaml
+  - result.yaml
+  - redis.yaml
+  - db.yaml
+
+configMapGenerator:
+  - name: ballot-config
+    literals:
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_DB=0
+      - VOTE_STREAM=votes
+      - PGHOST=db
+      - PGPORT=5432
+      - PGDATABASE=postgres
+      - PGUSER=postgres
+      - OPTION_A=Male
+      - OPTION_B=Female
+      - COOKIE_SECURE=false
+      - CLAIM_IDLE_MS=60000
