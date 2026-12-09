@@ -1,12 +1,17 @@
-# Ballot config — Kustomize trên kind
+# Ballot config — Kustomize và Argo CD trên kind
 
 Thư mục này là gốc của **config repo** riêng. `ballot-app` giữ source code,
 Dockerfile và test; `ballot-config` giữ trạng thái Kubernetes mong muốn.
+Hai Application Argo CD theo dõi nhánh `main`, tự đồng bộ dev và staging.
+Các bước 3–6 dùng để học triển khai thủ công; bước 8 chuyển sang GitOps.
 
 ## 1. Hiểu cấu trúc trước khi deploy
 
 ```text
 ballot-config/
+├── argocd/
+│   ├── ballot-dev.yaml
+│   └── ballot-staging.yaml
 ├── base/
 │   ├── kustomization.yaml
 │   ├── vote.yaml
@@ -213,7 +218,12 @@ Bài tập:
    cùng Pod mới. Cấu hình nhãn của vote/result phải khớp nhau.
 4. Khôi phục các file vừa sửa về cấu hình trước rồi apply lại để tập rollback
    khai báo. Khi đã dùng Git, dùng `git revert <commit>` rồi apply overlay;
-   sau này ArgoCD sẽ thực hiện bước đồng bộ này.
+   khi chuyển sang Argo CD ở bước 8, chỉ cần revert rồi push để tự đồng bộ.
+
+Các bài tập render/apply phía trên dành cho giai đoạn triển khai thủ công.
+Sau khi Argo CD quản lý môi trường, sửa file, render kiểm tra rồi commit/push;
+không apply overlay hoặc scale Deployment thủ công vì `selfHeal` đưa cluster
+về trạng thái trong Git. Thay đổi `base/` ảnh hưởng cả hai môi trường.
 
 ## 7. Phạm vi và dữ liệu
 
@@ -233,10 +243,155 @@ xóa cluster bằng `kind delete cluster --name ballot` cũng xóa dữ liệu l
 kind không có lệnh `stop` / `start` tương đương Minikube; giữ cluster để học tiếp,
 chỉ xóa khi muốn tạo lại lab.
 
-## 8. Xóa môi trường và dọn cluster
+## 8. Cài Argo CD và kết nối config repo
+
+Luồng triển khai: sửa config repo → commit/push GitHub → Argo CD render overlay
+→ đồng bộ cluster kind. Argo CD đọc commit trên GitHub, không đọc file đang sửa
+trên máy. Repo hiện tại là `https://github.com/NTQuang13/ballot-config.git`,
+nhánh `main`; nếu fork repo, sửa `spec.source.repoURL` trong cả hai Application.
+
+### Cài và đăng nhập
+
+Chạy một lần trên cluster kind đã chuẩn bị ở bước 3:
+
+```bash
+kubectl --context=kind-ballot create namespace argocd
+kubectl --context=kind-ballot -n argocd apply --server-side --force-conflicts \
+  -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
+
+kubectl --context=kind-ballot -n argocd rollout status deployment --all --timeout=300s
+kubectl --context=kind-ballot -n argocd rollout status \
+  statefulset/argocd-application-controller --timeout=300s
+kubectl --context=kind-ballot -n argocd get pods
+```
+
+Manifest cài đặt dùng nhánh `stable` cho bài lab; nên ghim phiên bản khi cần
+dựng lại cùng một bản Argo CD. `--server-side` tránh giới hạn annotation của CRD;
+`--force-conflicts` có thể ghi đè trường đã tùy chỉnh nếu dùng lại khi nâng cấp.
+
+Giữ lệnh sau chạy ở terminal riêng:
+
+```bash
+kubectl --context=kind-ballot -n argocd port-forward service/argocd-server 8443:443
+```
+
+Mở https://localhost:8443, chấp nhận chứng chỉ tự ký của lab. Lấy mật khẩu ban
+đầu ở terminal khác, đăng nhập bằng tài khoản `admin`, rồi đổi mật khẩu trong
+phần thông tin tài khoản:
+
+```bash
+kubectl --context=kind-ballot -n argocd get secret argocd-initial-admin-secret \
+  -o jsonpath='{.data.password}' | base64 --decode
+printf '\n'
+```
+
+Sau khi đổi mật khẩu thành công, xóa Secret chứa mật khẩu ban đầu:
+
+```bash
+kubectl --context=kind-ballot -n argocd delete secret argocd-initial-admin-secret
+```
+
+### Kết nối repo và tạo Application
+
+Trong UI, vào **Settings → Repositories → Connect Repo**, chọn Git qua HTTPS
+và nhập URL repo phía trên. Repo public không cần credentials; repo private dùng
+GitHub username và Personal Access Token có quyền đọc repo trong trường Password.
+Không lưu token hoặc credentials của repo vào manifest. Kiểm tra kết nối thành công.
+
+Trước khi đồng bộ, bảo đảm image đúng tag đã load vào kind và Secret `ballot-db`
+đã có trong từng namespace theo bước 5/6. Nếu bắt đầu trực tiếp bằng Argo CD,
+chỉ chạy phần tạo Namespace/Secret trong các bước đó, bỏ qua `apply -k`.
+Nếu app đã deploy thủ công, giữ tài nguyên hiện có để Argo CD tiếp quản.
+
+Chạy từ `ballot-config/` sau khi push các manifest lên nhánh `main`:
+
+```bash
+kubectl --context=kind-ballot apply -f argocd/ballot-dev.yaml
+kubectl --context=kind-ballot apply -f argocd/ballot-staging.yaml
+
+kubectl --context=kind-ballot -n argocd get applications
+kubectl --context=kind-ballot -n ballot-dev get deployments,pods,services,pvc
+kubectl --context=kind-ballot -n ballot-staging get deployments,pods,services,pvc
+```
+
+Có thể chỉ tạo Application dev trước nếu máy thiếu tài nguyên. Trong UI, kiểm tra
+Application đạt **Synced** và **Healthy**. Dùng port-forward ở bước 5 để mở app.
+
+| Application      | Đường dẫn trong repo | Namespace đích   |
+| ---------------- | -------------------- | ---------------- |
+| `ballot-dev`     | `overlays/dev`       | `ballot-dev`     |
+| `ballot-staging` | `overlays/staging`   | `ballot-staging` |
+
+Cả hai Application thuộc namespace `argocd`; địa chỉ đích
+`https://kubernetes.default.svc` là cluster đang chạy Argo CD, nên không cần
+đăng ký thêm cluster. Argo CD tự nhận diện Kustomize từ `kustomization.yaml`.
+Overlay đã có Namespace nên không cần `CreateNamespace=true`.
+
+`argocd/` nằm ngoài các overlay và được apply thủ công để thiết lập việc theo dõi
+Git. Các Application hiện chưa tự quản lý manifest của chính mình: khi sửa file
+trong `argocd/`, commit/push rồi apply lại file Application tương ứng. Thay đổi
+trong `base/` hoặc `overlays/` được đồng bộ tự động.
+
+### Hiểu chính sách đồng bộ
+
+- `automated.enabled: true`: tự đồng bộ thay đổi trên nhánh `main`.
+- `selfHeal: true`: sửa các thay đổi trực tiếp trên cluster cho khớp Git.
+- `prune: true`: xóa tài nguyên Argo CD quản lý khi tài nguyên bị bỏ khỏi Git.
+- `PruneLast=true`: prune sau khi các tài nguyên ở những bước sync trước đã healthy.
+
+`prune` có thể xóa Namespace/PVC nếu chúng bị bỏ khỏi overlay; kiểm tra diff
+trước khi push. Secret `ballot-db` tạo thủ công không được Argo CD quản lý,
+nhưng vẫn bị xóa nếu namespace chứa nó bị xóa. ConfigMap hash cũ do Argo CD
+quản lý được prune; ConfigMap cũ còn sót từ giai đoạn apply thủ công có thể cần
+dọn riêng sau khi không còn Pod sử dụng.
+
+### Thay đổi, rollback và chẩn đoán
+
+Sửa replicas của vote trong dev từ 1 thành 2, rồi chạy:
+
+```bash
+kubectl kustomize overlays/dev
+git add overlays/dev/kustomization.yaml
+git commit -m "scale dev vote to 2 replicas"
+git push origin main
+```
+
+Bấm **Refresh** trong UI để yêu cầu kiểm tra Git sớm hơn; quan sát Deployment
+vote tăng lên hai replicas. Để rollback, dùng `git revert <mã-commit>` rồi
+`git push origin main`; Argo CD đồng bộ trạng thái đã khôi phục.
+Khi đổi image, build/load tag mới vào kind trước khi push thay đổi `newTag`.
+
+| Hiện tượng                   | Kiểm tra                                          |
+| ---------------------------- | ------------------------------------------------- |
+| `ComparisonError`            | URL repo, credentials, nhánh và đường dẫn overlay |
+| `ImagePullBackOff`           | Image đúng tên/tag đã load vào cluster kind chưa  |
+| `CreateContainerConfigError` | Secret `ballot-db` và key `password`              |
+| Pod `Pending`                | Tài nguyên node, PVC và StorageClass              |
+
+## 9. Xóa môi trường và dọn cluster
 
 Dừng các lệnh `port-forward` bằng `Ctrl+C` ở terminal đang chạy chúng. Các lệnh
 xóa overlay bên dưới chạy trong thư mục `ballot-config/`.
+
+### Dừng Argo CD quản lý trước khi xóa môi trường
+
+Nếu môi trường đã có Application, vào UI và xóa Application tương ứng bằng
+**Non-Cascading / Orphan** để giữ tài nguyên cho bước xóa overlay bên dưới.
+Nếu bỏ qua bước này, `selfHeal` có thể tạo lại tài nguyên vừa xóa.
+
+Cũng có thể thực hiện bằng kubectl, ví dụ với dev:
+
+```bash
+kubectl --context=kind-ballot -n argocd patch application ballot-dev \
+  --type=merge -p '{"metadata":{"finalizers":null}}'
+kubectl --context=kind-ballot -n argocd delete application ballot-dev
+```
+
+Với staging, thay `ballot-dev` bằng `ballot-staging`. Chỉ chạy các lệnh này khi
+Application tồn tại. Xóa finalizer ở đây chủ động chọn giữ tài nguyên khi xóa
+Application. Manifest hiện không khai báo finalizer xóa dây chuyền, nhưng UI/CLI
+có thể thêm finalizer khi chọn cascade. Chọn cascade sẽ xóa tài nguyên được quản
+lý, bao gồm Namespace và PVC của overlay.
 
 ### Xóa một môi trường
 
@@ -265,8 +420,9 @@ Kiểm tra namespace còn lại:
 kubectl --context=kind-ballot get namespaces
 ```
 
-Để deploy lại môi trường đã xóa, tạo lại namespace và Secret rồi apply overlay
-theo bước 5 hoặc 6.
+Để deploy lại môi trường đã xóa, tạo lại namespace và Secret theo bước 5 hoặc 6.
+Nếu dùng GitOps, apply lại Application tương ứng theo bước 8; nếu triển khai
+thủ công, apply overlay theo bước 5 hoặc 6.
 
 ### Xóa toàn bộ cluster kind
 
@@ -280,8 +436,12 @@ kind get clusters
 Lệnh này xóa cluster `ballot`, cả hai môi trường, image đã load trong node và dữ
 liệu local-path bên trong node container. Không cần xóa từng overlay trước.
 Source code, manifest và image đã build trong Docker trên máy vẫn còn.
-Muốn học lại từ đầu, tạo cluster và load image theo bước 3, rồi tạo Secret và
-deploy theo bước 5/6.
+Muốn học lại từ đầu, tạo cluster và load image theo bước 3, rồi tạo Secret theo
+bước 5/6. Với GitOps, cài lại Argo CD, kết nối lại repo và apply Application theo
+bước 8; cluster cũ chứa cả cấu hình Argo CD và credentials kết nối repo.
 
 Tài liệu tham khảo: [Kubernetes — Kustomize](https://kubernetes.io/docs/tasks/manage-kubernetes-objects/kustomization/),
-[kind — Quick Start](https://kind.sigs.k8s.io/docs/user/quick-start/).
+[kind — Quick Start](https://kind.sigs.k8s.io/docs/user/quick-start/),
+[Argo CD — Getting Started](https://argo-cd.readthedocs.io/en/stable/getting_started/),
+[Argo CD — Sync Options](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-options/),
+[Argo CD — App Deletion](https://argo-cd.readthedocs.io/en/stable/user-guide/app_deletion/).
