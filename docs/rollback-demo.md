@@ -6,7 +6,7 @@ và monitoring cho thấy quá trình phục hồi. Chạy trên **staging của
 
 ## 1. Chuẩn bị baseline
 
-Hoàn tất [monitoring](../monitoring/README.md) trước. Chạy từ gốc `ballot-config/`,
+Hoàn tất [monitoring](../README.md#10-monitoring-với-prometheus-và-grafana) trước. Chạy từ gốc `ballot-config/`,
 dùng cùng terminal Bash cho các biến commit trong các bước dưới. Working tree cần
 sạch; hoàn tất commit monitoring trước khi bắt đầu. Tránh promote staging khác
 trong lúc demo. CI app vẫn chỉ cập nhật dev.
