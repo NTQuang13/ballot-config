@@ -19,3 +19,15 @@ spec:
       selfHeal: true
     syncOptions:
     - PruneLast=true
+    - RespectIgnoreDifferences=true
+  ignoreDifferences:
+  - group: apps
+    kind: Deployment
+    name: vote
+    jsonPointers:
+    - /spec/replicas
+  - group: apps
+    kind: Deployment
+    name: result
+    jsonPointers:
+    - /spec/replicas

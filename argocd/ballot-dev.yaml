@@ -1,27 +1,33 @@
 apiVersion: argoproj.io/v1alpha1
 kind: Application
-
 metadata:
   name: ballot-dev
   namespace: argocd
-
 spec:
   project: default
-
   source:
     repoURL: https://github.com/NTQuang13/ballot-config.git
     targetRevision: main
     path: overlays/dev
-
   destination:
     server: https://kubernetes.default.svc
     namespace: ballot-dev
-
   syncPolicy:
     automated:
       enabled: true
       prune: true
       selfHeal: true
-
     syncOptions:
-      - PruneLast=true
+    - PruneLast=true
+    - RespectIgnoreDifferences=true
+  ignoreDifferences:
+  - group: apps
+    kind: Deployment
+    name: vote
+    jsonPointers:
+    - /spec/replicas
+  - group: apps
+    kind: Deployment
+    name: result
+    jsonPointers:
+    - /spec/replicas

@@ -8,6 +8,7 @@ Các bước 3–6 dùng để học triển khai thủ công; bước 8 chuyể
 Bước 9 mô tả CI với GHCR, promote staging và rollback image.
 Bước 10 thêm monitoring; bước 11 là kịch bản demo rollback có quan sát bằng Grafana.
 Bước 13 triển khai cùng ứng dụng lên EKS/ECR tại Sydney bằng Terraform.
+Bước 14 giải thích Gateway API và HPA đã được tích hợp trong cả bốn overlay.
 
 ## Mục lục
 
@@ -24,6 +25,7 @@ Bước 13 triển khai cùng ứng dụng lên EKS/ECR tại Sydney bằng Terr
 - [11. Demo rollback qua Git revert](#11-demo-rollback-qua-git-revert)
 - [12. Xóa môi trường và dọn cluster](#12-xóa-môi-trường-và-dọn-cluster)
 - [13. AWS: Terraform, EKS và ECR](#13-aws-terraform-eks-và-ecr)
+- [14. Gateway API và HPA](#14-gateway-api-và-hpa)
 
 ## 1. Hiểu cấu trúc trước khi deploy
 
@@ -47,6 +49,9 @@ ballot-config/
 │   └── staging/
 │       ├── kustomization.yaml
 │       └── namespace.yaml
+├── components/              # Gateway/HTTPRoute và HPA dùng chung
+├── platform/                # GatewayClass/EnvoyProxy; thêm gp3 cho AWS
+├── bootstrap/               # Helm values cho controller
 ├── monitoring/              # Helm wrapper: kube-prometheus-stack + dashboard/rule
 │   ├── Chart.yaml
 │   ├── Chart.lock
@@ -75,7 +80,8 @@ Deployment, Service… mới là các đối tượng được gửi tới Kuber
 | Cấu hình                        | dev          | staging          |
 | ------------------------------- | ------------ | ---------------- |
 | Namespace                       | `ballot-dev` | `ballot-staging` |
-| Replicas vote / worker / result | 1 / 1 / 1    | 2 / 2 / 2        |
+| Replicas khởi tạo vote / worker / result | 1 / 1 / 1 | 2 / 2 / 2 |
+| HPA vote / result | 1–3 replicas, CPU 70% | 2–4 replicas, CPU 70% |
 | Replicas Redis / PostgreSQL     | 1 / 1        | 1 / 1            |
 | Image của ba app                | GHCR, do CI cập nhật | `v1` local hoặc GHCR khi promote |
 | Redis PVC / PostgreSQL PVC      | 1Gi / 2Gi    | 1Gi / 2Gi        |
@@ -126,7 +132,7 @@ và kích hoạt rollout. Kustomize không tự xóa ConfigMap hash cũ khi dùn
 
 ## 3. Chuẩn bị cluster và image
 
-Yêu cầu Docker, kind và kubectl có tích hợp Kustomize. Các lệnh dưới dùng Bash.
+Yêu cầu Docker, kind, Helm và kubectl có tích hợp Kustomize. Các lệnh dưới dùng Bash.
 Nếu clone hai repo từ GitHub, đặt chúng cạnh nhau dưới cùng một thư mục workspace.
 Chạy từ thư mục workspace chứa cả `ballot-app/` và `ballot-config/`:
 
@@ -165,6 +171,10 @@ CSI phù hợp trước khi deploy.
 Cluster kind mặc định có một node, đủ để học hai overlay và dùng port-forward.
 Chưa cần file cấu hình kind hoặc `extraPortMappings`.
 
+**Trước khi apply overlay ở bước 5/6**, cài Envoy Gateway, Metrics Server và
+GatewayClass theo [14.1](#141-chuẩn-bị-controller). Overlay hiện có Gateway API
+custom resources; thiếu CRD sẽ gây lỗi `no matches for kind Gateway`/`HTTPRoute`.
+
 ## 4. Render để xem kết quả
 
 Các lệnh tiếp theo chạy trong `ballot-config/`:
@@ -177,7 +187,10 @@ kubectl kustomize overlays/staging
 
 Đây là bước render local, chưa thay đổi cluster. Quan sát `metadata.namespace`,
 `spec.replicas`, `image` và tên ConfigMap được thêm hash. Mỗi overlay render ra
-13 đối tượng: 1 Namespace, 1 ConfigMap, 5 Deployment, 4 Service và 2 PVC.
+18 đối tượng: 1 Namespace, 1 ConfigMap, 5 Deployment, 4 Service, 2 PVC,
+1 Gateway, 2 HTTPRoute và 2 HPA. `base/` vẫn giữ 12 đối tượng app; hai component
+được thêm ở overlay. Các trường `replicas` là giá trị khởi tạo; sau khi chạy, HPA
+quản lý số replica của vote/result trong khoảng min/max của môi trường.
 
 ## 5. Tạo Secret rồi deploy dev
 
@@ -243,14 +256,15 @@ kubectl --context=kind-ballot -n ballot-dev get deployments
 kubectl --context=kind-ballot -n ballot-staging get deployments
 ```
 
-Dev có 5 Pod mong muốn, staging có 8. Nếu máy thiếu tài nguyên khi chạy cả hai,
+Ở mức tối thiểu, app dev có 5 Pod, staging có 8; HPA có thể tăng vote/result.
+Controller và Envoy proxy dùng thêm tài nguyên. Nếu máy thiếu tài nguyên khi chạy cả hai,
 chạy từng môi trường và kiểm tra tài nguyên máy/Docker; kind không dùng các cờ
 `--cpus` / `--memory` của Minikube. Xem sự kiện bằng
 `kubectl --context=kind-ballot -n ballot-staging describe pod <tên-pod>`.
 
 Bài tập:
 
-1. Đổi `count` của vote trong overlay dev từ 1 thành 2. Render rồi apply dev;
+1. Đổi `count` của worker trong overlay dev từ 1 thành 2. Render rồi apply dev;
    kiểm tra staging vẫn giữ nguyên cấu hình.
 2. Sau khi sửa app, build và load image `ballot-vote:v2` như bước 3. Đổi riêng
    `newTag` của `ballot-vote` trong dev thành `v2`, rồi render/apply dev.
@@ -263,8 +277,8 @@ Bài tập:
 
 Các bài tập render/apply phía trên dành cho giai đoạn triển khai thủ công.
 Sau khi Argo CD quản lý môi trường, sửa file, render kiểm tra rồi commit/push;
-không apply overlay hoặc scale Deployment thủ công vì `selfHeal` đưa cluster
-về trạng thái trong Git. Thay đổi `base/` ảnh hưởng cả hai môi trường.
+không apply overlay hoặc scale Deployment thủ công. Argo CD giữ cấu hình trong Git;
+riêng replicas của vote/result được giao cho HPA (xem bước 14). Thay đổi `base/` ảnh hưởng cả hai môi trường.
 
 ## 7. Phạm vi và dữ liệu
 
@@ -300,7 +314,8 @@ kubectl --context=kind-ballot create namespace argocd
 kubectl --context=kind-ballot -n argocd apply --server-side --force-conflicts \
   -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
 
-kubectl --context=kind-ballot -n argocd rollout status deployment --all --timeout=300s
+kubectl --context=kind-ballot -n argocd rollout status deployment \
+  -l app.kubernetes.io/part-of=argocd --timeout=300s
 kubectl --context=kind-ballot -n argocd rollout status \
   statefulset/argocd-application-controller --timeout=300s
 kubectl --context=kind-ballot -n argocd get pods
@@ -339,15 +354,19 @@ và nhập URL repo phía trên. Repo public không cần credentials; repo priv
 GitHub username và Personal Access Token có quyền đọc repo trong trường Password.
 Không lưu token hoặc credentials của repo vào manifest. Kiểm tra kết nối thành công.
 
-Trước khi đồng bộ, bảo đảm image local đúng tên/tag đã load vào kind, hoặc image
+Trước khi đồng bộ, cài controller/platform theo bước 14.1, rồi bảo đảm image local đúng tên/tag đã load vào kind, hoặc image
 GHCR trong overlay đã publish và cluster có thể pull. Secret `ballot-db`
 phải có trong từng namespace theo bước 5/6. Nếu bắt đầu trực tiếp bằng Argo CD,
 chỉ chạy phần tạo Namespace/Secret trong các bước đó, bỏ qua `apply -k`.
 Nếu app đã deploy thủ công, giữ tài nguyên hiện có để Argo CD tiếp quản.
 
-Chạy từ `ballot-config/` sau khi push các manifest lên nhánh `main`:
+Chạy từ `ballot-config/` sau khi push các manifest lên nhánh `main`
+và hoàn tất controller/platform ở bước 14.1:
 
 ```bash
+kubectl --context=kind-ballot apply -f argocd/envoy-gateway.yaml
+kubectl --context=kind-ballot apply -f argocd/metrics-server.yaml
+kubectl --context=kind-ballot apply -f argocd/platform.yaml
 kubectl --context=kind-ballot apply -f argocd/ballot-dev.yaml
 kubectl --context=kind-ballot apply -f argocd/ballot-staging.yaml
 
@@ -389,17 +408,17 @@ dọn riêng sau khi không còn Pod sử dụng.
 
 ### Thay đổi, rollback và chẩn đoán
 
-Sửa replicas của vote trong dev từ 1 thành 2, rồi chạy:
+Sửa replicas của worker trong dev từ 1 thành 2, rồi chạy (vote/result do HPA quản lý):
 
 ```bash
 kubectl kustomize overlays/dev
 git add overlays/dev/kustomization.yaml
-git commit -m "scale dev vote to 2 replicas"
+git commit -m "scale dev worker to 2 replicas"
 git push origin main
 ```
 
 Bấm **Refresh** trong UI để yêu cầu kiểm tra Git sớm hơn; quan sát Deployment
-vote tăng lên hai replicas. Để rollback, dùng `git revert <mã-commit>` rồi
+worker tăng lên hai replicas. Để rollback, dùng `git revert <mã-commit>` rồi
 `git push origin main`; Argo CD đồng bộ trạng thái đã khôi phục.
 Khi dùng image local, build/load tag mới vào kind trước khi push thay đổi `newTag`.
 Khi dùng GHCR, publish image trước khi cập nhật Git theo bước 9.
@@ -806,7 +825,9 @@ bước 8; cluster cũ chứa cả cấu hình Argo CD và credentials kết n�
 
 ## 13. AWS: Terraform, EKS và ECR
 
-Chạy các lệnh từ gốc **ballot-config**. Các phần 3–12 vẫn dành cho kind;
+Mỗi nhóm lệnh bên dưới bắt đầu từ gốc **ballot-config**. Với Terraform, dùng
+`cd` vào đúng stack rồi chạy lệnh; nhóm lệnh kết thúc bằng cách trở về gốc repo.
+Các phần 3–12 vẫn dành cho kind;
 AWS dùng context **ballot-eks**, overlay **overlays/aws/** và Application
 **argocd/aws/**. Hai cluster không chia sẻ database, Redis hoặc lịch sử monitoring.
 Dữ liệu đã có trong kind không được tự chuyển sang AWS.
@@ -836,9 +857,9 @@ Terraform --> S3 state + VPC + EKS + IAM + ECR + add-ons
 | `terraform/bootstrap/` | S3 backend: versioning, AES256, chặn public, bắt buộc TLS |
 | `terraform/eks/` | VPC hai AZ, EKS 1.37, hai node `m7i-flex.large`, ECR, IAM/OIDC, add-ons |
 | `bootstrap/aws/argocd-values.yaml` | Cấu hình cài Argo CD lần đầu bằng Helm |
-| `platform/aws/` | StorageClass `gp3`, mã hóa, `WaitForFirstConsumer` |
+| `platform/aws/` | StorageClass `gp3` và GatewayClass/EnvoyProxy dùng chung |
 | `overlays/aws/dev/`, `overlays/aws/staging/` | Image ECR, namespace/replicas riêng, PVC dùng `gp3` |
-| `argocd/aws/` | Bốn Application: platform, dev, staging, monitoring |
+| `argocd/aws/` | Application platform, dev, staging, monitoring; dùng thêm `argocd/envoy-gateway.yaml` |
 | `monitoring/values-aws.yaml` | Ghi đè PVC Prometheus/Alertmanager sang `gp3` |
 
 Node nằm trong private subnet, không có public IP/SSH. Một NAT Gateway cung cấp
@@ -853,7 +874,7 @@ hop limit 1 để Pod thường không lấy được credentials của node.
 
 Đây là lab: một NAT là điểm gián đoạn nếu AZ chứa nó lỗi; PostgreSQL/Redis mỗi
 môi trường vẫn chỉ có một replica và volume EBS theo AZ. Hai node không biến
-các database này thành HA. UI/app dùng port-forward, chưa mở endpoint public.
+các database này thành HA. Gateway dùng Service ClusterIP và port-forward; chưa mở endpoint public.
 
 **Có phí ngay khi tạo tài nguyên.** EKS standard support hiện là $0.10/giờ chỉ
 cho control plane; cộng EC2, NAT Gateway/IPv4, EBS, logs, ECR/S3 và data transfer.
@@ -873,13 +894,17 @@ không kết nối S3 backend. Tests kiểm tra bảo vệ state, private subnet
 Pod Identity và từ chối các đầu vào IAM/CIDR không phù hợp:
 
 ```bash
-terraform fmt -check -recursive terraform
-terraform -chdir=terraform/bootstrap init -backend=false
-terraform -chdir=terraform/bootstrap validate
-terraform -chdir=terraform/bootstrap test
-terraform -chdir=terraform/eks init -backend=false
-terraform -chdir=terraform/eks validate
-terraform -chdir=terraform/eks test
+cd terraform
+terraform fmt -check -recursive
+cd bootstrap
+terraform init -backend=false
+terraform validate
+terraform test
+cd ../eks
+terraform init -backend=false
+terraform validate
+terraform test
+cd ../..
 ```
 
 Sau đó đăng nhập AWS bằng profile/SSO của bạn và kiểm tra đúng tài khoản trước
@@ -887,9 +912,11 @@ khi tạo S3. Các lệnh `plan`/`apply` dưới đây dùng AWS thật:
 
 ```bash
 aws sts get-caller-identity
-terraform -chdir=terraform/bootstrap init
-terraform -chdir=terraform/bootstrap plan -out=bootstrap.tfplan
-terraform -chdir=terraform/bootstrap apply bootstrap.tfplan
+cd terraform/bootstrap
+terraform init
+terraform plan -out=bootstrap.tfplan
+terraform apply bootstrap.tfplan
+cd ../..
 ```
 
 Lần đầu bootstrap dùng local state vì bucket chưa tồn tại. Sau khi apply, sao
@@ -897,9 +924,11 @@ chép `terraform/bootstrap/backend.tf.example` thành `backend.tf`, đổi bucke
 thành output `state_bucket`, rồi chuyển **state của chính bootstrap** lên S3:
 
 ```bash
-cp terraform/bootstrap/backend.tf.example terraform/bootstrap/backend.tf
+cd terraform/bootstrap
+cp backend.tf.example backend.tf
 # Sửa bucket trong backend.tf theo output state_bucket.
-terraform -chdir=terraform/bootstrap init -migrate-state
+terraform init -migrate-state
+cd ../..
 ```
 
 `backend.tf` được ignore. Khi clone repo trên máy mới và bucket đã tồn tại,
@@ -911,15 +940,17 @@ S3 dùng `use_lockfile = true`, không cần DynamoDB. Bucket được bảo v�
 ### 13.3. Tạo EKS/ECR
 
 ```bash
-cp terraform/eks/terraform.tfvars.example terraform/eks/terraform.tfvars
-cp terraform/eks/backend.hcl.example terraform/eks/sydney.backend.hcl
+cd terraform/eks
+cp terraform.tfvars.example terraform.tfvars
+cp backend.hcl.example sydney.backend.hcl
 # Sửa admin_principal_arn, admin_cidrs (IP hiện tại/32) và tên bucket.
-terraform -chdir=terraform/eks init -backend-config=sydney.backend.hcl
-terraform -chdir=terraform/eks fmt -check
-terraform -chdir=terraform/eks validate
-terraform -chdir=terraform/eks plan -out=sydney.tfplan
-terraform -chdir=terraform/eks apply sydney.tfplan
-terraform -chdir=terraform/eks output
+terraform init -backend-config=sydney.backend.hcl
+terraform fmt -check
+terraform validate
+terraform plan -out=sydney.tfplan
+terraform apply sydney.tfplan
+terraform output
+cd ../..
 aws eks update-kubeconfig --region ap-southeast-2 --name ballot-eks --alias ballot-eks
 kubectl --context=ballot-eks get nodes
 kubectl --context=ballot-eks -n kube-system get pods
@@ -943,10 +974,17 @@ Xem [GitHub OIDC reference](https://docs.github.com/en/actions/reference/securit
 Node role pull ECR trực tiếp, không cần `imagePullSecrets` hoặc token ECR ghi
 trong manifest. Trước lần sync đầu phải có đủ ba image/tag. Có thể chạy CI ECR
 ở phần 13.6; khi bootstrap, script dưới sao chép đúng bộ image GHCR đã test sang
-ECR, giữ nguyên tag mà hai overlay AWS đang dùng:
+ECR để bootstrap cluster mới. Với môi trường đang chạy, giữ tag đã test ở dev;
+không chạy lại đoạn bootstrap này để ghi đè release hiện tại.
+
+Cài controller theo [14.1](#141-chuẩn-bị-controller) với
+`cluster_context=ballot-eks` và `platform_overlay=platform/aws` trước khi tiếp tục.
+Metrics Server trên EKS đã do Terraform quản lý, không cài chart kind lên EKS:
 
 ```bash
-registry=$(terraform -chdir=terraform/eks output -raw ecr_registry)
+cd terraform/eks
+registry=$(terraform output -raw ecr_registry)
+cd ../..
 image_tag=sha-e0df52e72b50406fde59f0e26a2e1546a65723fa-48234017719-1
 # Dùng registry của chính tài khoản bạn; không giữ account ID của tác giả nếu fork.
 for environment in dev staging; do
@@ -1014,6 +1052,7 @@ helm repo update argo
 helm upgrade --install argocd argo/argo-cd --version 10.20.6 \
   --kube-context ballot-eks --namespace argocd --create-namespace \
   -f bootstrap/aws/argocd-values.yaml --wait --timeout 10m
+kubectl --context=ballot-eks apply -f argocd/envoy-gateway.yaml
 kubectl --context=ballot-eks apply -f argocd/aws/platform.yaml
 kubectl --context=ballot-eks apply -f argocd/aws/ballot-dev.yaml
 kubectl --context=ballot-eks apply -f argocd/aws/ballot-staging.yaml
@@ -1059,7 +1098,9 @@ Nếu không đặt `REGISTRY_PROVIDER`, workflow vẫn dùng GHCR/kind như tr�
 Sau khi kiểm tra dev, dùng đúng tag đã test để promote **AWS staging**:
 
 ```bash
-registry=$(terraform -chdir=terraform/eks output -raw ecr_registry)
+cd terraform/eks
+registry=$(terraform output -raw ecr_registry)
+cd ../..
 image_tag='THAY_BANG_TAG_DA_TEST_O_DEV'
 (
   cd overlays/aws/staging
@@ -1086,7 +1127,7 @@ kubectl --context=ballot-eks top nodes
 kubectl --context=ballot-eks -n ballot-staging rollout status deployment/vote --timeout=5m
 ```
 
-Cần bốn Application **Synced / Healthy**, Pod Ready và PVC Bound. Mở từng
+Cần năm Application **Synced / Healthy** (envoy-gateway, platform, hai app, monitoring), Pod Ready và PVC Bound. Mở từng
 port-forward trong terminal riêng (dùng 28080/28081/4000 để tránh trùng lab kind):
 
 ```bash
@@ -1118,9 +1159,14 @@ nội dung database hoặc volume.
 Dọn workload/PVC khi node và EBS CSI còn chạy để driver xóa được volume; không
 chạy Terraform destroy trước rồi bỏ lại EBS ngoài state.
 
+Nếu tiếp tục push app sau khi dọn AWS, đặt lại repository Variable
+`REGISTRY_PROVIDER=ghcr` trong ballot-app để CI dùng registry local. Khi vẫn để
+`ecr`, CI cần IAM role và ECR còn tồn tại; muốn chạy lại pipeline ECR thì dựng lại
+hạ tầng trước. Không lưu AWS access key để thay thế role đã bị xóa.
+
 ```bash
 # Dừng Argo CD tự tạo lại workload. Các Application này không có delete finalizer.
-for application in ballot-dev ballot-staging monitoring platform; do
+for application in ballot-dev ballot-staging monitoring platform envoy-gateway; do
   kubectl --context=ballot-eks -n argocd patch application "$application" \
     --type=merge -p '{"metadata":{"finalizers":null}}'
   kubectl --context=ballot-eks -n argocd delete application "$application"
@@ -1128,6 +1174,9 @@ done
 # Xóa CR trước để Operator dọn StatefulSet; sau đó xóa namespace và PVC.
 kubectl --context=ballot-eks -n monitoring delete prometheus,alertmanager --all --wait=true
 kubectl --context=ballot-eks delete namespace ballot-dev ballot-staging monitoring --wait=true
+# Gateway của hai môi trường đã bị xóa cùng namespace; dọn controller sau cùng.
+helm --kube-context ballot-eks -n envoy-gateway-system uninstall envoy-gateway
+kubectl --context=ballot-eks delete namespace envoy-gateway-system
 kubectl --context=ballot-eks get pv
 aws ec2 describe-volumes --region ap-southeast-2 \
   --filters Name=tag:ebs.csi.aws.com/cluster,Values=true \
@@ -1144,8 +1193,10 @@ for service in vote worker result; do
   aws ecr delete-repository --region ap-southeast-2 \
     --repository-name "ballot-$service" --force
 done
-terraform -chdir=terraform/eks plan -destroy -out=destroy.tfplan
-terraform -chdir=terraform/eks apply destroy.tfplan
+cd terraform/eks
+terraform plan -destroy -out=destroy.tfplan
+terraform apply destroy.tfplan
+cd ../..
 aws eks list-clusters --region ap-southeast-2
 ```
 
@@ -1178,12 +1229,15 @@ Các bước sau chạy cùng một terminal Bash, từ gốc config repo, **khi
 tồn tại**. Sao lưu state hiện tại và cấu hình trước:
 
 ```bash
-backup_dir="terraform/.cleanup-backups/$(date +%Y%m%d-%H%M%S)"
+backup_dir="$(pwd)/terraform/.cleanup-backups/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$backup_dir"
 chmod 700 "$backup_dir"
-terraform -chdir=terraform/eks state list
-terraform -chdir=terraform/eks state pull > "$backup_dir/eks-before.tfstate"
-terraform -chdir=terraform/bootstrap state pull > "$backup_dir/bootstrap-before.tfstate"
+cd terraform/eks
+terraform state list
+terraform state pull > "$backup_dir/eks-before.tfstate"
+cd ../bootstrap
+terraform state pull > "$backup_dir/bootstrap-before.tfstate"
+cd ../..
 cp terraform/eks/versions.tf "$backup_dir/eks-versions.tf"
 cp terraform/bootstrap/main.tf "$backup_dir/bootstrap-main.tf"
 ```
@@ -1194,9 +1248,12 @@ kiểm tra yêu cầu copy state trước khi trả lời `yes`:
 
 ```bash
 mv terraform/bootstrap/backend.tf "$backup_dir/bootstrap-backend.tf"
-terraform -chdir=terraform/eks init -migrate-state
-terraform -chdir=terraform/bootstrap init -migrate-state
-terraform -chdir=terraform/bootstrap state list
+cd terraform/eks
+terraform init -migrate-state
+cd ../bootstrap
+terraform init -migrate-state
+terraform state list
+cd ../..
 ```
 
 Nếu `aws_s3_bucket.state` không còn trong bootstrap state nhưng bucket vẫn tồn
@@ -1204,19 +1261,23 @@ tại, import bucket vào **local state** trước. Bỏ qua lệnh import nếu
 được quản lý. Dùng đúng tên bucket của tài khoản đang dọn:
 
 ```bash
-terraform -chdir=terraform/bootstrap import aws_s3_bucket.state \
+cd terraform/bootstrap
+terraform import aws_s3_bucket.state \
   ballot-tfstate-123456789012-ap-southeast-2
+cd ../..
 ```
 
 Trong `terraform/bootstrap/main.tf`, tạm đổi `force_destroy = true` và
 `prevent_destroy = false`. Ghi cờ `force_destroy` vào state trước khi destroy:
 
 ```bash
-terraform -chdir=terraform/bootstrap plan -target=aws_s3_bucket.state \
+cd terraform/bootstrap
+terraform plan -target=aws_s3_bucket.state \
   -out=enable-cleanup.tfplan
-terraform -chdir=terraform/bootstrap apply enable-cleanup.tfplan
-terraform -chdir=terraform/bootstrap plan -destroy -out=delete-backend.tfplan
-terraform -chdir=terraform/bootstrap apply delete-backend.tfplan
+terraform apply enable-cleanup.tfplan
+terraform plan -destroy -out=delete-backend.tfplan
+terraform apply delete-backend.tfplan
+cd ../..
 ```
 
 `-target` ở đây phục vụ khôi phục quyền quản lý bucket còn sót trước khi xóa;
@@ -1235,12 +1296,177 @@ cp "$backup_dir/bootstrap-main.tf" terraform/bootstrap/main.tf
 Thư mục `.cleanup-backups/` và các state local được Git ignore. Đây là backup
 metadata Terraform, không phải backup dữ liệu PostgreSQL/Redis hoặc metrics.
 Muốn dựng lại, chạy bootstrap với local backend theo 13.2, tạo bucket mới rồi
-migrate bootstrap state lên S3. Khi init EKS, dùng
-`terraform -chdir=terraform/eks init -reconfigure -backend-config=sydney.backend.hcl`
-để kết nối backend S3 mới sau khi state EKS cũ đã rỗng.
+migrate bootstrap state lên S3. Khi state EKS cũ đã rỗng, kết nối backend S3 mới:
+
+```bash
+cd terraform/eks
+terraform init -reconfigure -backend-config=sydney.backend.hcl
+cd ../..
+```
 
 Không dùng `terraform state rm` để giả vờ tài nguyên đã được dọn. Kiểm tra thêm
 EBS, NAT Gateway/EIP, Load Balancer (nếu tự tạo sau này) và billing trên Console.
+
+## 14. Gateway API và HPA
+
+### 14.1. Chuẩn bị controller
+
+Cả kind và EKS dùng Envoy Gateway **v1.10.0**, Gateway API `v1` và Service
+**ClusterIP**. Không tạo AWS Load Balancer. GatewayClass `ballot` trỏ tới
+EnvoyProxy giới hạn tài nguyên trong `platform/gateway/`; mỗi namespace có
+Gateway riêng, chỉ nhận HTTPRoute cùng namespace. HTTPRoute tách hostname vote
+và result; result giữ kết nối WebSocket qua cùng route `/`.
+
+Chạy từ gốc config repo. Chọn **một** cặp biến tương ứng với cluster đang dựng:
+
+```bash
+# kind:
+cluster_context=kind-ballot
+platform_overlay=platform/kind
+# Với EKS, thay hai giá trị trên bằng ballot-eks và platform/aws.
+```
+
+Bootstrap controller trước khi apply các overlay có Gateway/HTTPRoute:
+
+```bash
+helm upgrade --install envoy-gateway oci://docker.io/envoyproxy/gateway-helm \
+  --version v1.10.0 --kube-context "$cluster_context" \
+  --namespace envoy-gateway-system --create-namespace \
+  -f bootstrap/gateway/values.yaml --wait --timeout 10m
+kubectl --context="$cluster_context" wait \
+  --for=condition=Established --timeout=180s \
+  crd/gateways.gateway.networking.k8s.io \
+  crd/httproutes.gateway.networking.k8s.io \
+  crd/envoyproxies.gateway.envoyproxy.io
+kubectl --context="$cluster_context" apply -k "$platform_overlay"
+kubectl --context="$cluster_context" wait gatewayclass/ballot \
+  --for=condition=Accepted --timeout=180s
+```
+
+Chỉ **kind** cần cài Metrics Server bằng Helm. Tùy chọn bỏ kiểm tra chứng chỉ
+kubelet dưới đây chỉ dành cho chứng chỉ tự ký của lab kind. EKS dùng add-on
+`metrics-server` do Terraform quản lý, không áp dụng Application/chart kind:
+
+```bash
+if [[ "$cluster_context" == kind-ballot ]]; then
+  helm upgrade --install metrics-server metrics-server \
+    --repo https://kubernetes-sigs.github.io/metrics-server/ --version 3.14.0 \
+    --kube-context kind-ballot --namespace kube-system \
+    -f bootstrap/kind/metrics-server-values.yaml --wait --timeout 5m
+fi
+kubectl --context="$cluster_context" wait apiservice/v1beta1.metrics.k8s.io \
+  --for=condition=Available --timeout=180s
+kubectl --context="$cluster_context" top nodes
+```
+
+Sau bootstrap, commit/push config trước khi apply các Application mới.
+`argocd/envoy-gateway.yaml` và `argocd/metrics-server.yaml` dùng hai source:
+chart upstream được ghim phiên bản, còn Helm values lấy từ config repo/main.
+Khi Argo CD tiếp quản, sửa Helm values qua Git; không tiếp tục nâng cấp cùng
+release thủ công bằng Helm. `platform` không auto-prune để bảo vệ tài nguyên
+cấp cluster. Các Application bootstrap không tự quản lý chính manifest của
+chúng: khi sửa source/sync options, cần apply lại file Application tương ứng.
+
+Trước khi đưa commit thêm HPA lên GitHub cho một cluster đang chạy, cài xong
+controller như trên và apply lại hai Application app để bật quy tắc nhường
+replicas cho HPA. Dùng `argocd/ballot-*.yaml` cho kind hoặc `argocd/aws/ballot-*.yaml`
+cho EKS. Sau khi push, apply thêm Application envoy-gateway/platform; riêng kind
+có thêm metrics-server. Hướng dẫn đầy đủ nằm ở bước 8 và 13.5.
+
+### 14.2. Truy cập qua Gateway
+
+Sau khi app đồng bộ, chọn môi trường và kiểm tra trạng thái. Ví dụ staging:
+
+```bash
+environment=staging
+app_namespace="ballot-$environment"
+kubectl --context="$cluster_context" -n "$app_namespace" wait gateway/ballot \
+  --for=condition=Programmed --timeout=180s
+kubectl --context="$cluster_context" -n "$app_namespace" get gateway,httproute
+kubectl --context="$cluster_context" -n "$app_namespace" get httproute \
+  -o jsonpath='{range .items[*]}{.metadata.name}{": "}{range .status.parents[*].conditions[*]}{.type}{"="}{.status}{" "}{end}{"\n"}{end}'
+gateway_service=$(kubectl --context="$cluster_context" -n envoy-gateway-system get service \
+  -l "gateway.envoyproxy.io/owning-gateway-name=ballot,gateway.envoyproxy.io/owning-gateway-namespace=$app_namespace" \
+  -o jsonpath='{.items[0].metadata.name}')
+kubectl --context="$cluster_context" -n envoy-gateway-system \
+  port-forward "service/$gateway_service" 18082:80
+```
+
+Gateway phải `Programmed=True`, cả hai route có `Accepted=True` và
+`ResolvedRefs=True`. Giữ terminal port-forward chạy. Ở terminal khác:
+
+```bash
+curl --fail -H 'Host: vote.staging.ballot.test' http://localhost:18082/
+curl --fail -H 'Host: result.staging.ballot.test' http://localhost:18082/
+```
+
+Để dùng trình duyệt, thêm dòng sau vào `/etc/hosts` trên máy của bạn:
+
+```text
+127.0.0.1 vote.dev.ballot.test result.dev.ballot.test vote.staging.ballot.test result.staging.ballot.test
+```
+
+Mở `http://vote.staging.ballot.test:18082` và
+`http://result.staging.ballot.test:18082`. Với dev, đổi `environment=dev`, lấy lại
+Service, chạy lại port-forward và dùng hostname `.dev.`. Một port-forward trỏ tới
+Gateway của một môi trường. Cách truy cập trực tiếp Service ở các bước trước
+vẫn hữu ích khi kiểm tra backend; Gateway ở đây dùng để kiểm tra định tuyến.
+
+### 14.3. HPA và quyền quản lý replicas
+
+Hai HPA `autoscaling/v2` điều chỉnh Deployment **vote/result** theo CPU trung bình
+70% so với CPU requests. Dev giữ 1–3 Pod; staging giữ 2–4 Pod. Worker vẫn 1/2 Pod,
+Redis/PostgreSQL giữ 1 Pod. Đây là HPA cho Pod, không phải autoscaler cho EC2 node;
+thiếu tài nguyên node có thể khiến replica mới Pending.
+
+Bốn Application app chỉ bỏ qua `/spec/replicas` của vote/result và dùng
+`RespectIgnoreDifferences=true`. Argo CD vẫn kiểm soát image, probes, resources
+và các trường khác. Thay đổi khả năng scale bằng min/max/metric của HPA trong Git;
+`replicas` trong overlay phục vụ khởi tạo, không ép HPA về số cố định mỗi lần sync.
+Worker không được bỏ qua replicas nên vẫn có thể dùng để học scale qua Git.
+
+```bash
+kubectl --context="$cluster_context" -n ballot-dev get hpa
+kubectl --context="$cluster_context" -n ballot-dev top pods
+kubectl --context="$cluster_context" -n ballot-dev describe hpa vote
+kubectl --context="$cluster_context" -n ballot-dev get hpa -w
+```
+
+Để thử tăng tải vote, port-forward **Gateway dev** theo 14.2 rồi chạy trong
+terminal khác. Đây chỉ là GET trang bỏ phiếu, không thêm phiếu hay ghi DB:
+
+```bash
+seq 1 20000 | xargs -P 16 -I{} curl --fail --silent --show-error \
+  -o /dev/null -H 'Host: vote.dev.ballot.test' http://localhost:18082/
+```
+
+Quan sát CPU và `DESIRED`/`REPLICAS` của HPA; cần tải đủ lớn và đủ lâu mới vượt
+ngưỡng. Sau khi hết tải, HPA có cửa sổ ổn định scale-down 300 giây nên không giảm
+ngay. `<unknown>` kéo dài: kiểm tra `kubectl top`, APIService Metrics Server,
+requests CPU và events của HPA. Với demo rollback staging, dừng bài tăng tải,
+đợi staging về baseline **2 replicas** rồi chạy tài liệu demo như cũ.
+
+### 14.4. Dọn Gateway và Metrics Server trên kind
+
+Xóa Gateway/HTTPRoute/HPA cùng overlay/namespace theo bước 12 trước. Sau khi
+không còn môi trường cần dùng, dừng các Application điều khiển rồi gỡ controller.
+Không gỡ GatewayClass/controller khi vẫn còn Gateway cần phục vụ:
+
+```bash
+for application in platform envoy-gateway metrics-server; do
+  kubectl --context=kind-ballot -n argocd patch application "$application" \
+    --type=merge -p '{"metadata":{"finalizers":null}}'
+  kubectl --context=kind-ballot -n argocd delete application "$application"
+done
+kubectl --context=kind-ballot delete -k platform/kind --ignore-not-found=true
+helm --kube-context kind-ballot -n envoy-gateway-system uninstall envoy-gateway
+helm --kube-context kind-ballot -n kube-system uninstall metrics-server
+kubectl --context=kind-ballot delete namespace envoy-gateway-system
+```
+
+Các lệnh uninstall áp dụng cho release đã bootstrap bằng Helm ở 14.1. CRD của
+Gateway API được giữ lại; không xóa CRD nếu còn tài nguyên khác dùng chúng.
+Nếu xóa toàn bộ cluster kind theo bước 12 thì không cần gỡ riêng controller.
 
 ## Tài liệu tham khảo
 
@@ -1264,3 +1490,9 @@ EBS, NAT Gateway/EIP, Load Balancer (nếu tự tạo sau này) và billing trê
 - [S3 — xóa object versions và delete markers](https://docs.aws.amazon.com/AmazonS3/latest/userguide/DeletingObjectVersions.html)
 - [Terraform — prevent_destroy](https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle#prevent_destroy)
 - [Terraform — mock provider tests](https://developer.hashicorp.com/terraform/language/tests/mocking)
+
+- [Envoy Gateway — Helm và tương thích phiên bản](https://gateway.envoyproxy.io/docs/install/install-helm/)
+- [Argo CD — multiple sources](https://argo-cd.readthedocs.io/en/stable/user-guide/multiple_sources/)
+- [Argo CD — RespectIgnoreDifferences](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-options/#respect-ignore-differences-configs)
+- [Kubernetes — HPA](https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/)
+- [Metrics Server](https://github.com/kubernetes-sigs/metrics-server)

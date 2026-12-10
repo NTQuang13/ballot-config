@@ -20,6 +20,35 @@ patches:
       value: gp3
   target:
     kind: PersistentVolumeClaim
+- target:
+    group: gateway.networking.k8s.io
+    version: v1
+    kind: HTTPRoute
+    name: vote
+  patch: |
+    - op: replace
+      path: /spec/hostnames
+      value: [vote.staging.ballot.test]
+- target:
+    group: gateway.networking.k8s.io
+    version: v1
+    kind: HTTPRoute
+    name: result
+  patch: |
+    - op: replace
+      path: /spec/hostnames
+      value: [result.staging.ballot.test]
+- target:
+    group: autoscaling
+    version: v2
+    kind: HorizontalPodAutoscaler
+  patch: |
+    - op: replace
+      path: /spec/minReplicas
+      value: 2
+    - op: replace
+      path: /spec/maxReplicas
+      value: 4
 namespace: ballot-staging
 replicas:
 - count: 2
@@ -28,3 +57,6 @@ replicas:
   name: worker
 - count: 2
   name: result
+components:
+- ../../../components/gateway
+- ../../../components/autoscaling

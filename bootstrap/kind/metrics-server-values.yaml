@@ -1,0 +1,8 @@
+# Local kind kubelets use self-signed certificates. Do not use this on EKS.
+image:
+  tag: v0.9.1
+args:
+  - --kubelet-insecure-tls
+resources:
+  requests: {cpu: 50m, memory: 64Mi}
+  limits: {cpu: 200m, memory: 128Mi}

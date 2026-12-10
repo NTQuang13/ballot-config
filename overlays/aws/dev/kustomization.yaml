@@ -20,6 +20,24 @@ patches:
       value: gp3
   target:
     kind: PersistentVolumeClaim
+- target:
+    group: gateway.networking.k8s.io
+    version: v1
+    kind: HTTPRoute
+    name: vote
+  patch: |
+    - op: replace
+      path: /spec/hostnames
+      value: [vote.dev.ballot.test]
+- target:
+    group: gateway.networking.k8s.io
+    version: v1
+    kind: HTTPRoute
+    name: result
+  patch: |
+    - op: replace
+      path: /spec/hostnames
+      value: [result.dev.ballot.test]
 namespace: ballot-dev
 replicas:
 - count: 1
@@ -28,3 +46,6 @@ replicas:
   name: worker
 - count: 1
   name: result
+components:
+- ../../../components/gateway
+- ../../../components/autoscaling
