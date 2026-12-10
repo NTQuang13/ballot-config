@@ -6,13 +6,13 @@ resources:
 images:
 - name: ballot-result
   newName: 119331772217.dkr.ecr.ap-southeast-2.amazonaws.com/ballot-result
-  newTag: sha-e78f3e7bf702e670ecaf3b8212f82b8317ece9de-48595273333-1
+  newTag: sha-e78f3e7bf702e670ecaf3b8212f82b8317ece9de-48596337352-1
 - name: ballot-vote
   newName: 119331772217.dkr.ecr.ap-southeast-2.amazonaws.com/ballot-vote
-  newTag: sha-e78f3e7bf702e670ecaf3b8212f82b8317ece9de-48595273333-1
+  newTag: sha-e78f3e7bf702e670ecaf3b8212f82b8317ece9de-48596337352-1
 - name: ballot-worker
   newName: 119331772217.dkr.ecr.ap-southeast-2.amazonaws.com/ballot-worker
-  newTag: sha-e78f3e7bf702e670ecaf3b8212f82b8317ece9de-48595273333-1
+  newTag: sha-e78f3e7bf702e670ecaf3b8212f82b8317ece9de-48596337352-1
 patches:
 - patch: |
     - op: add
