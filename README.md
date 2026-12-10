@@ -746,13 +746,35 @@ kubectl --context=kind-ballot -n argocd patch application monitoring \
   --type=merge -p '{"metadata":{"finalizers":null}}'
 kubectl --context=kind-ballot -n argocd delete application monitoring
 
+# Giữ Operator chạy cho tới khi hai custom resource được xóa xong.
+kubectl --context=kind-ballot -n monitoring delete prometheus,alertmanager \
+  --all --ignore-not-found=true --timeout=180s
+
 # Không thêm --include-crds: giữ CRD cấp cluster.
 helm template monitoring monitoring --namespace monitoring \
   --kube-version 1.37.0 > /tmp/ballot-monitoring-delete.yaml
 kubectl --context=kind-ballot delete -f /tmp/ballot-monitoring-delete.yaml \
-  --ignore-not-found=true
-kubectl --context=kind-ballot delete namespace monitoring
+  --ignore-not-found=true --wait=false
+kubectl --context=kind-ballot delete namespace monitoring --timeout=180s
 ```
+
+Nếu báo timeout, `deleted` chỉ xác nhận API đã nhận yêu cầu xóa. Kiểm tra nguyên
+nhân trước khi tiếp tục:
+
+```bash
+kubectl --context=kind-ballot get namespace monitoring \
+  -o jsonpath='{range .status.conditions[*]}{.type}{"="}{.status}{": "}{.message}{"\n"}{end}'
+kubectl --context=kind-ballot -n monitoring get pods,pvc
+kubectl --context=kind-ballot get apiservice v1beta1.metrics.k8s.io
+kubectl --context=kind-ballot -n kube-system get pods \
+  -l app.kubernetes.io/name=metrics-server
+```
+
+`NamespaceDeletionDiscoveryFailure` nhắc tới `metrics.k8s.io` nghĩa là namespace
+controller chưa truy vấn được Metrics API; cần khôi phục Metrics Server nếu còn
+giữ cluster. Không xóa finalizer namespace/PVC để bỏ qua bước dọn tài nguyên.
+Nếu muốn bỏ toàn bộ local lab, dùng [xóa cluster kind](#xóa-toàn-bộ-cluster-kind)
+trực tiếp; không cần chờ từng namespace và không ảnh hưởng EKS.
 
 Namespace deletion dọn cả PVC do Operator tạo và Secret `grafana-admin` tạo tay.
 CRD còn lại có thể dùng khi cài lại; chỉ xóa CRD nếu đã chắc không còn stack nào
@@ -836,6 +858,12 @@ Các phần 3–12 vẫn dành cho kind;
 AWS dùng context **ballot-eks**, overlay **overlays/aws/** và Application
 **argocd/aws/**. Hai cluster không chia sẻ database, Redis hoặc lịch sử monitoring.
 Dữ liệu đã có trong kind không được tự chuyển sang AWS.
+
+Thứ tự dựng AWS từ đầu là **13.2 (S3) → 13.3 (EKS/ECR) → 13.6 (cấu hình CI và
+publish image) → 14.1 (controller EKS) → 13.4 (namespace/Secret) → 13.5 (Argo CD,
+dev và monitoring) → 13.6 (promote staging) → 13.7 (kiểm tra)**. Nếu dùng CI để
+publish image, bỏ phần sao chép GHCR bằng `seed-ecr.sh`. Chỉ tạo Application
+staging sau khi overlay staging đã trỏ tới bộ image tồn tại trong ECR mới.
 
 **Toàn bộ mã Terraform tạo tài nguyên AWS nằm trong `terraform/`.** Overlay,
 Application Argo CD và Helm values vẫn ở các thư mục Kubernetes bên dưới để Argo CD
@@ -942,12 +970,18 @@ không chạy bootstrap mới bằng local state vào bucket đã được quả
 S3 dùng `use_lockfile = true`, không cần DynamoDB. Bucket được bảo vệ bằng
 `prevent_destroy`, nằm ngoài stack EKS để không mất state khi dọn cluster.
 
+Khi dựng lại sau khi đã xóa bucket, bootstrap phải dùng local backend và state
+cũ phải rỗng. Nếu còn cache backend trong `.terraform/` nhưng không còn
+`backend.tf`, dùng `terraform init -reconfigure` thay cho `terraform init` ở
+lần đầu. Sau khi tạo lại bucket, vẫn dùng `terraform init -migrate-state` để
+chuyển state bootstrap mới lên S3. Không xóa state còn quản lý tài nguyên.
+
 ### 13.3. Tạo EKS/ECR
 
 ```bash
 cd terraform/eks
-cp terraform.tfvars.example terraform.tfvars
-cp backend.hcl.example sydney.backend.hcl
+test -f terraform.tfvars || cp terraform.tfvars.example terraform.tfvars
+test -f sydney.backend.hcl || cp backend.hcl.example sydney.backend.hcl
 # Sửa admin_principal_arn, admin_cidrs (IP hiện tại/32) và tên bucket.
 terraform init -backend-config=sydney.backend.hcl
 terraform fmt -check
@@ -977,14 +1011,18 @@ Xem [GitHub OIDC reference](https://docs.github.com/en/actions/reference/securit
 ### 13.4. Chuẩn bị image và Secret
 
 Node role pull ECR trực tiếp, không cần `imagePullSecrets` hoặc token ECR ghi
-trong manifest. Trước lần sync đầu phải có đủ ba image/tag. Có thể chạy CI ECR
-ở phần 13.6; khi bootstrap, script dưới sao chép đúng bộ image GHCR đã test sang
-ECR để bootstrap cluster mới. Với môi trường đang chạy, giữ tag đã test ở dev;
-không chạy lại đoạn bootstrap này để ghi đè release hiện tại.
+trong manifest. Trước lần sync đầu phải có đủ ba image/tag. Ưu tiên chạy CI ECR
+ở phần 13.6, đợi workflow thành công rồi `git pull --ff-only origin main` để nhận
+tag mới trong `overlays/aws/dev`. Khi dựng lại ECR, các tag cũ trong Git chưa chắc
+còn tồn tại; kiểm tra dev rồi promote staging trước khi tạo Application staging.
 
 Cài controller theo [14.1](#141-chuẩn-bị-controller) với
 `cluster_context=ballot-eks` và `platform_overlay=platform/aws` trước khi tiếp tục.
-Metrics Server trên EKS đã do Terraform quản lý, không cài chart kind lên EKS:
+Metrics Server trên EKS đã do Terraform quản lý, không cài chart kind lên EKS.
+
+**Chỉ chạy khối sao chép image dưới đây nếu không dùng CI cho lần bootstrap.**
+Nó sao chép bộ GHCR đã test sang ECR và cập nhật cả hai overlay. Với môi trường
+đang chạy, giữ tag đã test ở dev; không dùng khối này để ghi đè release hiện tại.
 
 ```bash
 cd terraform/eks
@@ -1003,6 +1041,11 @@ done
 kubectl kustomize overlays/aws/dev > /dev/null
 kubectl kustomize overlays/aws/staging > /dev/null
 bash scripts/seed-ecr.sh "$image_tag"
+```
+
+Với cả hai cách chuẩn bị image, tạo platform và namespace trước khi tạo Secret:
+
+```bash
 kubectl --context=ballot-eks apply -k platform/aws
 kubectl --context=ballot-eks create namespace monitoring --dry-run=client -o yaml | \
   kubectl --context=ballot-eks apply -f -
@@ -1050,6 +1093,8 @@ Sau bootstrap dùng CI build từ source thay cho sao chép GHCR.
 **Commit/push config AWS lên main trước khi tạo Application.** Argo CD đọc GitHub,
 không đọc working tree local. Config repo hiện public nên không cần repo token.
 Với repo private, thêm credentials qua Argo CD như bước 8, không commit token.
+Chỉ chạy dòng apply `ballot-staging.yaml` khi overlay staging dùng image đã
+publish trong ECR và đã được kiểm tra ở dev; có thể bỏ qua dòng đó ở lần dựng dev đầu.
 
 ```bash
 helm repo add argo https://argoproj.github.io/argo-helm
@@ -1106,7 +1151,9 @@ kubectl --context=ballot-eks -n argocd port-forward service/argocd-server 8443:4
 ```
 
 Mở `https://localhost:8443`, chấp nhận certificate self-signed của lab, user
-`admin`. Lấy mật khẩu khởi tạo trong terminal riêng:
+`admin`. Mỗi cluster có mật khẩu riêng; mật khẩu Argo CD trên kind không dùng
+cho EKS. Nếu cổng `8443` đã có phiên port-forward khác, dừng phiên cũ hoặc dùng
+`8445:443` và mở `https://localhost:8445`. Lấy mật khẩu khởi tạo EKS trong terminal riêng:
 
 ```bash
 kubectl --context=ballot-eks -n argocd get secret argocd-initial-admin-secret \
@@ -1469,12 +1516,33 @@ kubectl --context="$cluster_context" -n ballot-dev describe hpa vote
 kubectl --context="$cluster_context" -n ballot-dev get hpa -w
 ```
 
-Để thử tăng tải vote, port-forward **Gateway dev** theo 14.2 rồi chạy trong
-terminal khác. Đây chỉ là GET trang bỏ phiếu, không thêm phiếu hay ghi DB:
+Để thử tăng tải vote, mở riêng **Gateway dev** ở cổng `18083`, tránh nhầm với
+Gateway staging ở cổng `18082` của ví dụ 14.2. Chọn context bạn đang kiểm tra
+(`kind-ballot` hoặc `ballot-eks`), rồi giữ terminal này chạy:
+
+```bash
+cluster_context=ballot-eks # Đổi thành kind-ballot nếu kiểm tra local.
+dev_gateway_service=$(kubectl --context="$cluster_context" -n envoy-gateway-system get service \
+  -l 'gateway.envoyproxy.io/owning-gateway-name=ballot,gateway.envoyproxy.io/owning-gateway-namespace=ballot-dev' \
+  -o jsonpath='{.items[0].metadata.name}')
+kubectl --context="$cluster_context" -n envoy-gateway-system \
+  port-forward "service/$dev_gateway_service" 18083:80
+```
+
+Ở terminal khác, kiểm tra một request trước:
+
+```bash
+curl --fail --silent --show-error -o /dev/null -w 'HTTP %{http_code}\n' \
+  -H 'Host: vote.dev.ballot.test' http://localhost:18083/
+```
+
+Chỉ tạo tải khi nhận `HTTP 200`. Nếu `404`, kiểm tra port-forward có trỏ đúng
+Gateway dev và HTTPRoute có hostname `vote.dev.ballot.test`; Gateway staging
+không nhận hostname dev. Đây chỉ là GET trang bỏ phiếu, không thêm phiếu hay ghi DB:
 
 ```bash
 seq 1 20000 | xargs -P 16 -I{} curl --fail --silent --show-error \
-  -o /dev/null -H 'Host: vote.dev.ballot.test' http://localhost:18082/
+  -o /dev/null -H 'Host: vote.dev.ballot.test' http://localhost:18083/
 ```
 
 Quan sát CPU và `DESIRED`/`REPLICAS` của HPA; cần tải đủ lớn và đủ lâu mới vượt
