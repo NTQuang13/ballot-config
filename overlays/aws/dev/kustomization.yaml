@@ -6,13 +6,13 @@ resources:
 images:
 - name: ballot-result
   newName: 119331772217.dkr.ecr.ap-southeast-2.amazonaws.com/ballot-result
-  newTag: sha-aedfcfbc569f8342ce5d899f9f4930149e74eede-48353614483-2
+  newTag: sha-e78f3e7bf702e670ecaf3b8212f82b8317ece9de-48595273333-1
 - name: ballot-vote
   newName: 119331772217.dkr.ecr.ap-southeast-2.amazonaws.com/ballot-vote
-  newTag: sha-aedfcfbc569f8342ce5d899f9f4930149e74eede-48353614483-2
+  newTag: sha-e78f3e7bf702e670ecaf3b8212f82b8317ece9de-48595273333-1
 - name: ballot-worker
   newName: 119331772217.dkr.ecr.ap-southeast-2.amazonaws.com/ballot-worker
-  newTag: sha-aedfcfbc569f8342ce5d899f9f4930149e74eede-48353614483-2
+  newTag: sha-e78f3e7bf702e670ecaf3b8212f82b8317ece9de-48595273333-1
 patches:
 - patch: |
     - op: add
@@ -20,24 +20,24 @@ patches:
       value: gp3
   target:
     kind: PersistentVolumeClaim
-- target:
-    group: gateway.networking.k8s.io
-    version: v1
-    kind: HTTPRoute
-    name: vote
-  patch: |
+- patch: |
     - op: replace
       path: /spec/hostnames
       value: [vote.dev.ballot.test]
-- target:
+  target:
     group: gateway.networking.k8s.io
-    version: v1
     kind: HTTPRoute
-    name: result
-  patch: |
+    name: vote
+    version: v1
+- patch: |
     - op: replace
       path: /spec/hostnames
       value: [result.dev.ballot.test]
+  target:
+    group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: result
+    version: v1
 namespace: ballot-dev
 replicas:
 - count: 1
