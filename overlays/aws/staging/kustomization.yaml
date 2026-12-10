@@ -6,13 +6,13 @@ resources:
 images:
 - name: ballot-result
   newName: 119331772217.dkr.ecr.ap-southeast-2.amazonaws.com/ballot-result
-  newTag: sha-aedfcfbc569f8342ce5d899f9f4930149e74eede-48353614483-2
+  newTag: sha-e78f3e7bf702e670ecaf3b8212f82b8317ece9de-48596337352-1
 - name: ballot-vote
   newName: 119331772217.dkr.ecr.ap-southeast-2.amazonaws.com/ballot-vote
-  newTag: sha-aedfcfbc569f8342ce5d899f9f4930149e74eede-48353614483-2
+  newTag: sha-e78f3e7bf702e670ecaf3b8212f82b8317ece9de-48596337352-1
 - name: ballot-worker
   newName: 119331772217.dkr.ecr.ap-southeast-2.amazonaws.com/ballot-worker
-  newTag: sha-aedfcfbc569f8342ce5d899f9f4930149e74eede-48353614483-2
+  newTag: sha-e78f3e7bf702e670ecaf3b8212f82b8317ece9de-48596337352-1
 patches:
 - patch: |
     - op: add
@@ -20,35 +20,35 @@ patches:
       value: gp3
   target:
     kind: PersistentVolumeClaim
-- target:
-    group: gateway.networking.k8s.io
-    version: v1
-    kind: HTTPRoute
-    name: vote
-  patch: |
+- patch: |
     - op: replace
       path: /spec/hostnames
       value: [vote.staging.ballot.test]
-- target:
+  target:
     group: gateway.networking.k8s.io
-    version: v1
     kind: HTTPRoute
-    name: result
-  patch: |
+    name: vote
+    version: v1
+- patch: |
     - op: replace
       path: /spec/hostnames
       value: [result.staging.ballot.test]
-- target:
-    group: autoscaling
-    version: v2
-    kind: HorizontalPodAutoscaler
-  patch: |
+  target:
+    group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: result
+    version: v1
+- patch: |
     - op: replace
       path: /spec/minReplicas
       value: 2
     - op: replace
       path: /spec/maxReplicas
       value: 4
+  target:
+    group: autoscaling
+    kind: HorizontalPodAutoscaler
+    version: v2
 namespace: ballot-staging
 replicas:
 - count: 2
