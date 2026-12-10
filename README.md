@@ -547,7 +547,12 @@ bên dưới; đừng coi đó là một máy vật lý độc lập.
 
 ### 10.2. Render và kiểm tra trước khi push
 
+Chạy từ thư mục `ballot-config`. Đăng ký Helm repository trước khi tải dependency
+(cần làm lại nếu đã xóa cấu hình Helm trên máy):
+
 ```bash
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+helm repo update prometheus-community
 helm dependency build monitoring
 helm lint monitoring
 helm template monitoring monitoring --namespace monitoring \
@@ -1063,6 +1068,38 @@ kubectl --context=ballot-eks -n argocd get applications
 StorageClass đã bootstrap ở 13.4 nên không phụ thuộc thứ tự reconcile giữa các
 Application. Platform không bật auto-prune để tránh xóa nhầm StorageClass.
 Application monitoring dùng chart chung nhưng nạp thêm `values-aws.yaml`.
+
+Nếu `envoy-gateway` hoặc `monitoring` giữ trạng thái **OutOfSync / Healthy** lâu,
+kiểm tra controller trước khi sync lại:
+
+```bash
+kubectl --context=ballot-eks -n argocd get pods \
+  -l app.kubernetes.io/name=argocd-application-controller
+kubectl --context=ballot-eks -n argocd get pod argocd-application-controller-0 \
+  -o jsonpath='{range .status.containerStatuses[*]}{.name}{": restarts="}{.restartCount}{", lastReason="}{.lastState.terminated.reason}{"\n"}{end}'
+```
+
+`OOMKilled` cho biết controller vượt giới hạn RAM; các workload vẫn có thể Healthy
+trong lúc sync bị gián đoạn. Helm values AWS đặt controller request `512Mi`, limit
+`2Gi` để xử lý cache Gateway API/Prometheus CRD. Với cluster đã cài bằng values cũ,
+chạy lại lệnh `helm upgrade --install argocd` ở trên để áp dụng values mới, rồi
+kiểm tra controller và Application:
+
+```bash
+kubectl --context=ballot-eks -n argocd rollout status \
+  statefulset/argocd-application-controller --timeout=5m
+kubectl --context=ballot-eks -n argocd get applications
+```
+
+Nếu StatefulSet đã có limit `2Gi` nhưng Pod cũ vẫn `CrashLoopBackOff` với `512Mi`,
+tạo lại riêng Pod controller để nhận template mới, rồi chạy lại lệnh Helm upgrade
+nếu lần nâng cấp trước báo lỗi chờ Pod cũ:
+
+```bash
+kubectl --context=ballot-eks -n argocd delete pod argocd-application-controller-0
+kubectl --context=ballot-eks -n argocd rollout status \
+  statefulset/argocd-application-controller --timeout=5m
+```
 
 ```bash
 kubectl --context=ballot-eks -n argocd port-forward service/argocd-server 8443:443
